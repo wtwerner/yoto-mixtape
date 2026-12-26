@@ -75,6 +75,12 @@ Mixtape connects to Yoto, your MinusPod, the feeds you add and, when you search,
     docker compose exec mixtape python /app/mixtape.py run               # refresh now
     docker compose exec mixtape python /app/mixtape.py reset-password    # if you forgot it
 
+## Fair use and safety
+
+This is for your own cards at home. Cutting ads and copying episodes to your Yoto library may not be allowed by every podcast or everywhere, so check what applies to you, don't share the results, and think about supporting the shows you use.
+
+Mixtape is made for a trusted home network. The password keeps family and guests out of the page, but the connection isn't encrypted, so it is no protection on the internet. If you find a security problem, please report it privately under the repository's Security tab rather than in an issue.
+
 ## Development
 
 `app/mixtape.py` does the work, `app/web.py` is the API, and `app/ui/` is the page. There are no dependencies and no build step. The tests run against fake Yoto and MinusPod servers:

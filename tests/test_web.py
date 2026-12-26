@@ -140,6 +140,10 @@ class Shows(Web):
         self.assertEqual(self.do("show_search", q=f"{BASE}/rss/Kids")["results"][0]["name"], "Kids <b>show")
         self.do("show_search", 400, q=f"{BASE}/rss/bad")
         self.do("show_search", 400, q="http://127.0.0.1:1/x")
+        self.do("show_search", 400, q=f"{BASE}/rss/cut")
+        with self.assertRaises(OSError) as e:  # an error never quotes the link, which may hold a key
+            m.fetch_feed(f"{BASE}/rss/x y?key=SECRET")
+        self.assertNotIn("SECRET", str(e.exception))
 
     def test_add_edit_remove(self):
         self.fill()
@@ -170,7 +174,7 @@ class Shows(Web):
         self.assertNotIn("holdForReview", self.W.feeds["taken"])  # someone else's podcast is left alone
 
     def test_only_web_links_are_read(self):
-        for bad in ("file:///etc/passwd", "ftp://x/y", "http://", "http://a b/"):
+        for bad in ("file:///etc/passwd", "ftp://x/y", "http://", "http://a b/", "http://a/\x01"):
             self.do("show_add", 400, card="main", rss=bad)
         with self.assertRaises(ValueError):
             m.fetch_feed("file:///etc/passwd")

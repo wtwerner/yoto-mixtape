@@ -85,6 +85,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/search":
             return self.js({"results": [{"collectionName": "Found " + q["term"], "artistName": "Someone", "trackCount": 9,
                                          "feedUrl": f"{BASE}/rss/found", "collectionExplicitness": "explicit"}, {"no": "feed"}]})
+        if p == "/rss/cut":  # hangs up half way
+            self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
+            self.wfile.write(b"ffff\r\n<rss>")
+            return
         if p == "/rss/bad":
             return self.out(200, b"<html>not a feed")
         if p.startswith("/rss/"):

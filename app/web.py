@@ -55,7 +55,7 @@ def link(b, name, need=True):
         u.port
     except ValueError:
         u = None
-    if not u or u.scheme.lower() not in ("http", "https") or not u.hostname or re.search(r"\s", v):
+    if not u or u.scheme.lower() not in ("http", "https") or not u.hostname or re.search(r"[\x00-\x20\x7f]", v):
         raise Bad("That isn't a web address. It should look like http://192.168.1.10:8000")
     return v
 
@@ -282,7 +282,7 @@ def same_link(a, b):
 def look(url):
     try:
         root = m.fetch_feed(url, 30)
-    except (OSError, ValueError, ET.ParseError, http.client.HTTPException):
+    except (OSError, ValueError, ET.ParseError):
         raise Bad("No podcast feed was found at that address. It has to be the show's RSS link.")
     lengths = sorted(filter(None, (m.seconds(t.text) for t in root.iter(m.ITUNES + "duration"))))
     count = sum(1 for i in root.iter("item") if i.find("enclosure") is not None)

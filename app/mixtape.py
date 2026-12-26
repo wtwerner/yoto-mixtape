@@ -11,7 +11,7 @@ You manage it in the browser (web.py). Python standard library only.
   mixtape.py check            show what is on each card and test the connections
   mixtape.py reset-password   remove the web page's password
 """
-import base64, collections, contextlib, datetime as dt, email.utils, fcntl, hashlib, json, os, random, re
+import base64, collections, contextlib, datetime as dt, email.utils, fcntl, hashlib, http.client, json, os, random, re
 import secrets, signal, struct, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 import xml.etree.ElementTree as ET
 
@@ -356,8 +356,11 @@ def local(url):
 def fetch_feed(url, timeout=90):
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib would open file: links too
         raise ValueError("not a web address")
-    with plain.open(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=timeout) as r:
-        data = r.read(MAX_FEED + 1)
+    try:
+        with plain.open(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=timeout) as r:
+            data = r.read(MAX_FEED + 1)
+    except http.client.HTTPException as e:  # its message can quote the link, which may hold a key
+        raise ConnectionError(type(e).__name__) from None
     if len(data) > MAX_FEED:
         raise ValueError("the feed is too large")
     return ET.fromstring(data)
@@ -470,7 +473,7 @@ def download(ep, path):
                 raise Skip(f"MinusPod answered {e.code}")
             if (e.headers.get("Retry-After") or "").isdigit():
                 pause = min(max(int(e.headers["Retry-After"]), 15), 300)
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
             pass  # MinusPod is restarting or busy; the deadline still applies
         if time.time() + pause > deadline:
             raise Skip("MinusPod did not finish in time")
