@@ -87,4 +87,6 @@ Mixtape is made for a trusted home network. The password keeps family and guests
 
     python3 -W ignore -m unittest discover -s tests
 
-The title font is [Pixelify Sans](https://github.com/eifetx/Pixelify-Sans), under the SIL Open Font License (`app/ui/title-OFL.txt`).
+## Licence
+
+[MIT](LICENSE). The title font is [Pixelify Sans](https://github.com/eifetx/Pixelify-Sans), under the SIL Open Font License (`app/ui/title-OFL.txt`).
