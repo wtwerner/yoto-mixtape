@@ -59,8 +59,8 @@ async function load(force) {
   const wasReady = ui.state && JSON.stringify(ui.state.ready);
   ui.locked = false;
   ui.state = s;
-  const { left, done, takes, ...now } = s.now;  // these change all the time, so live() puts them in place
-  const seen = JSON.stringify([s.cards, now, s.problem, s.ready, s.settings, s.now.id && s.time]);
+  const steady = ({ left, done, takes, ...x }) => x;  // these change all the time, so live() puts them in place
+  const seen = JSON.stringify([s.cards, steady(s.now), steady(s.beside), s.problem, s.ready, s.settings, s.now.id && s.time]);
   const typing = $("main").contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
   const settled = view() === "settings" ? wasReady !== JSON.stringify(s.ready) : seen !== ui.seen && !typing && !(view() === "shows" && ui.lookOpen);
   if (force || settled) { ui.seen = seen; draw(); } else live();
@@ -167,6 +167,7 @@ const STEP = { listen: "Transcribing it", find: "Looking for ads", cut: "Cutting
 // How the episode being worked on is getting along.
 function progress(now) {
   if (now.stage !== "cleaning") return "This takes a minute or two.";
+  if (now.step === "done") return "Goes on when it's its turn.";
   if (now.step === "paused") return "MinusPod's queue is paused. Resume it there to carry on.";
   if (now.step === "wait") return `MinusPod is busy with ${now.behind || "another episode"}.` + (now.takes ? ` This one takes about ${long(now.takes)} after that.` : "");
   const minutes = Math.floor((Date.now() / 1000 - now.since) / 60);
@@ -174,41 +175,53 @@ function progress(now) {
   return STEP[now.step] ? `${STEP[now.step]}. ${time}.` : `${time}.`;
 }
 
+// The changing part of an episode being worked on, and how live() renews it without a redraw.
+const meter = (job, key) => [h("div", { class: "small", id: key }, progress(job)),
+  h("progress", { id: key + "bar", "aria-label": "Ads cut", value: job.done || 0, hidden: job.done == null })];
+
 function live() {
-  const { now } = ui.state, bar = $("bar");
-  if (!bar || !now.id) return;
-  $("progress").textContent = progress(now);
-  bar.hidden = now.done == null;
-  bar.value = now.done || 0;
+  for (const key of ["now", "beside"]) {
+    const job = ui.state[key], bar = $(key + "bar");
+    if (!bar || !job.id) continue;
+    $(key).textContent = progress(job);
+    bar.hidden = job.done == null;
+    bar.value = job.done || 0;
+  }
 }
 
 function working(c) {
-  const { now } = ui.state;
-  const rest = c.queue.filter((q) => q.id !== now.id);
-  if (!rest.length && !now.id) return null;
-  const mine = now.playlist === c.id;
-  const clean = [...c.queue, ...c.next].some((q) => q.id === now.id && q.ready);
+  const { now, beside } = ui.state;
+  const rest = c.queue.filter((q) => q.id !== now.id && q.id !== beside.id);
+  if (!rest.length && !now.id && !beside.id) return null;
   const place = (q) => { const e = q && c.card.find((x) => x.id === q.out); return e && `Takes the place of ${e.title}.`; };
-  return h("section", { class: "sheet" },
-    h("h2", {}, now.id ? (now.stage !== "cleaning" ? "Sending to Yoto" : clean ? "Checking it once more"
-      : now.step === "wait" || now.step === "paused" ? "Waiting for MinusPod" : "Cutting the ads") : "Waiting"),
-    h("ul", { class: "rows" },
-      now.id && h("li", {}, icon(mine ? showOf(c, now.show) : null),
-        h("div", {}, h("div", { class: "title" }, now.title),
-          h("div", { class: "small", id: "progress" }, progress(now)),
-          h("progress", { id: "bar", "aria-label": "Ads cut", value: now.done || 0, hidden: now.done == null }),
-          h("div", { class: "soft small" }, mine ? (now.ahead ? "Ahead of time, for Next up." : place(c.queue.find((q) => q.id === now.id)))
-            : "For another card.")),
-        h("div", { class: "actions" }, h("button", { "data-k": "skip", onclick: (e) => act(e.currentTarget, "episode_skip", { id: now.id }, "Skipping it") }, "Skip"))),
-      rest.map((q) => h("li", {}, icon(showOf(c, q.show)),
-        h("div", {}, h("div", { class: "title" }, q.title), h("div", { class: "soft small" }, [q.ready ? "Ads already cut. Goes on in a moment." : "Waiting its turn.", place(q)].filter(Boolean).join(" "))),
-        h("div", { class: "actions" }, h("button", { "data-k": "unq" + q.id,
-          onclick: (e) => act(e.currentTarget, "episode_unqueue", { card: c.id, id: q.id }, "Taken back") }, "Take back"))))));
+  const clean = [...c.queue, ...c.next].some((q) => q.id === now.id && q.ready);
+  const cutting = (x) => x.step === "wait" || x.step === "paused" ? "Waiting for MinusPod" : x.step === "done" ? "Ads cut" : "Cutting the ads";
+  const takeBack = (q) => h("button", { "data-k": "unq" + q.id,
+    onclick: (e) => act(e.currentTarget, "episode_unqueue", { card: c.id, id: q.id }, "Taken back") }, "Take back");
+  const row = (x, key, button) => {
+    const mine = x.playlist === c.id, q = c.queue.find((e) => e.id === x.id);
+    return h("li", {}, icon(mine ? showOf(c, x.show) : null),
+      h("div", {}, h("div", { class: "title" }, x.title), meter(x, key),
+        h("div", { class: "soft small" }, !mine ? "For another card." : x.ahead || key === "beside" && !q ? "Ahead of time, for Next up." : place(q))),
+      h("div", { class: "actions" }, button(q)));
+  };
+  const waiting = rest.map((q) => h("li", {}, icon(showOf(c, q.show)),
+    h("div", {}, h("div", { class: "title" }, q.title), h("div", { class: "soft small" },
+      [q.ready ? "Ads already cut. Goes on in a moment." : "Waiting its turn.", place(q)].filter(Boolean).join(" "))),
+    h("div", { class: "actions" }, takeBack(q))));
+  const part = (title, ...rows) => h("section", { class: "sheet" }, h("h2", {}, title), h("ul", { class: "rows" }, rows));
+  const sending = now.id && (now.stage !== "cleaning" || clean);  // then MinusPod is free for the next one
+  const first = now.id && row(now, "now", () => h("button", { "data-k": "skip",
+    onclick: (e) => act(e.currentTarget, "episode_skip", { id: now.id }, "Skipping it") }, "Skip"));
+  const second = beside.id && row(beside, "beside", (q) => q && takeBack(q));
+  if (now.id && !sending) return part(cutting(now), first, waiting);
+  return [first && part(now.stage !== "cleaning" ? "Sending to Yoto" : "Checking it once more", first),
+    (second || waiting.length > 0) && part(second ? cutting(beside) : "Waiting", second, waiting)];
 }
 
 function nextUp(c) {
   if (!c.next.length && !(c.started && c.shows.length)) return null;
-  const { now } = ui.state, planned = c.next.some((e) => !e.later), ready = c.next.filter((e) => e.ready).length;
+  const { now, beside } = ui.state, planned = c.next.some((e) => !e.later), ready = c.next.filter((e) => e.ready).length;
   return h("section", { class: "sheet" },
     h("h2", {}, "Next up"),
     h("p", { class: "soft" }, planned ? `Goes on the card ${day(c)} after ${clock(c.hour)}.`
@@ -219,7 +232,7 @@ function nextUp(c) {
     c.next.length > 0 && h("ul", { class: "rows" }, c.next.map((e) => h("li", {}, icon(showOf(c, e.show)),
       h("div", {}, h("div", { class: "title" }, e.title),
         h("div", { class: "soft small" }, [e.name, e.length && long(e.length), e.hand && "your pick",
-          e.ready ? "ads cut" : now.id === e.id && now.ahead ? "cutting the ads now" : "ads not cut yet",
+          e.ready ? "ads cut" : now.id === e.id && now.ahead || beside.id === e.id && beside.step !== "done" ? "cutting the ads now" : "ads not cut yet",
           e.later && c.coming > 0 && "waits for a later change"].filter(Boolean).join(", "))),
       h("div", { class: "actions" },
         c.card.length > 0 && h("button", { "data-k": "now" + e.id, onclick: () => swapOne(c, e.id, "") }, "Swap in now"),

@@ -15,6 +15,7 @@ Podcast RSS -> MinusPod (transcribes, cuts ads) -> `app/mixtape.py` (picks, chec
 - The shows take turns (`pick()`); a new release only breaks a tie, or a daily show takes over the card.
 - `tracks: 0` means as many as fit. A swap then notes who makes room (`off`), and adds what fits in the time they free until less than `GAP` is left. Episodes only leave when their room is needed.
 - Time left comes from past runs and MinusPod's stage (`estimate()`), never from its own percentage. `watch()` is only for show: it may not raise or hold anything up. The page updates it in place (`live()`), without a redraw.
+- While one episode is sent to Yoto, `beside()` has MinusPod start on the next. It is only a head start: that episode is still fetched and inspected in its turn.
 - Nothing is automatic until someone fills the card the first time.
 - Auto-process stays off in MinusPod, so only picked episodes cost anything.
 - Secrets go into the page but never come out, and that includes feed links, which contain a key. A saved token is never sent to a new address.

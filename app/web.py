@@ -98,6 +98,15 @@ def give_up(pid, i):
 
 # ------------------------------------------------------------------- state
 
+def job(now):
+    work = dict(now)
+    finish, total = work.pop("finish", None), work.pop("total", None)
+    if work.get("stage") == "cleaning":  # seconds left and share done; for one that waits, how long it will take
+        left = None if finish is None else max(finish - time.time(), 0)
+        work.update(left=left, done=None if left is None else max(1 - left / total, 0), takes=total)
+    return work
+
+
 def state(_=None):
     now, conf, s, k = dt.datetime.now(), m.config(), m.load(), m.keys()
     cards = []
@@ -119,12 +128,8 @@ def state(_=None):
             "skipped": sorted(({**episode(i, x), "why": x["why"], "t": x["t"], "unsure": x["unsure"]}
                                for i, x in p["skipped"].items() if x["t"] > time.time() - m.FORGIVE),
                               key=lambda x: -x["t"])[:20]})
-    work = dict(m.NOW)
-    finish, total = work.pop("finish", None), work.pop("total", None)
-    if work and work["stage"] == "cleaning":  # seconds left and share done; for one that waits, how long it will take
-        left = None if finish is None else max(finish - time.time(), 0)
-        work.update(left=left, done=None if left is None else max(1 - left / total, 0), takes=total)
-    return {"cards": cards, "now": work, "problem": m.TROUBLE["problem"], "max_card": m.MAX_CARD,
+    work = job(m.NOW)
+    return {"cards": cards, "now": work, "beside": job(m.BESIDE) if m.BESIDE.get("id") != work.get("id") else {}, "problem": m.TROUBLE["problem"], "max_card": m.MAX_CARD,
             "colors": m.COLORS, "glyphs": "".join(m.FONT), "time": now.isoformat(timespec="minutes"),
             "ready": {"minuspod": bool(k["minuspod_token"]), "yoto": bool(k["tokens"].get("refresh_token"))},
             "settings": {"minuspod_url": conf["minuspod_url"], "minuspod_web": conf["minuspod_web"],

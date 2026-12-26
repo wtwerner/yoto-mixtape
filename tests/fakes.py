@@ -186,6 +186,10 @@ class Case(unittest.TestCase):
         m.DATA = tmp.name
         m.NOW.clear(); m.LOG.clear(); m.SIGNING_IN.clear(); m.cancel.clear(); m.TROUBLE["problem"] = ""
         self.conf(minuspod_url=BASE, tracks=8)
+        m.BESIDE.clear()
+        self.beside = m.beside
+        m.beside = lambda i: None  # a head start would make the counts here depend on timing; its own tests turn it on
+        self.addCleanup(setattr, m, "beside", self.beside)
         m.write("secrets.json", {"client_id": "c", "minuspod_token": "mp_ok", "tokens": {"refresh_token": "r0"},
                                  "discord_webhook": BASE + "/discord"})
         self.start()

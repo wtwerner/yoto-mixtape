@@ -478,6 +478,48 @@ class AsManyAsFit(Case):
         self.assertEqual((len(self.titles()), self.p()["off"]), (11, []))
 
 
+class HeadStart(Case):
+    def test_the_next_one_is_cleaned_while_one_is_sent(self):
+        self.edit(lambda p: p.update(want=0, queue=[{"id": f"{n}|{n}20", "show": n, "title": n} for n in "AB"]))
+        m.beside, seen, real = self.beside, [], m.upload
+        def upload(*a):
+            self.W.status = {"jobs": [{"episodeId": "B20", "title": "B", "stage": "pass1:detecting", "elapsed": 50}]}
+            end = time.monotonic() + 5
+            while not seen and time.monotonic() < end:
+                s = web.state()
+                if s["beside"].get("step"): seen.append((s["now"]["stage"], s["now"]["id"], s["beside"]["id"], s["beside"]["step"], self.W.hits.get("B20")))
+                time.sleep(0.002)
+            return real(*a)
+        with mock.patch.object(m, "upload", upload):
+            m.work(at(2026, 12, 26, 13))
+        self.assertEqual(seen, [("uploading", "A|A20", "B|B20", "find", 1)])
+        self.assertEqual(self.titles(), ["B: B ep20", "A: A ep20"])
+        self.settled()
+
+    def settled(self):
+        end = time.monotonic() + 5
+        while m.BESIDE and time.monotonic() < end: time.sleep(0.002)
+        self.assertEqual(m.BESIDE, {})
+
+    def test_what_comes_next(self):
+        self.edit(lambda p: p.update(queue=[{"id": "a"}, {"id": "b", "ready": True}], next=[{"id": "c", "ready": True}, {"id": "d"}]))
+        ids = lambda i: (m.following(i)[1] or {}).get("id")
+        self.assertEqual((ids("x"), ids("a")), ("a", "d"))
+        self.edit(lambda p: p.update(misses=m.MISSES))
+        self.assertEqual(ids("a"), None)
+
+    def test_trouble_stays_out_of_the_way(self):
+        self.edit(lambda p: p.update(queue=[{"id": "A|nope", "show": "A", "title": "x"}]))
+        self.beside("x")  # gone from the feed
+        self.assertEqual((m.BESIDE, len(self.p()["queue"])), ({}, 1))
+        self.edit(lambda p: p.update(queue=[{"id": "A|A20", "show": "A", "title": "x"}]))
+        self.W.mode = {"A20": "redirect"}
+        with mock.patch.object(m, "watch", lambda *a: self.edit(lambda p: p.update(queue=[]))):
+            m.NOW.update(id="x", stage="uploading")
+            self.beside("x")  # taken back meanwhile
+        self.assertEqual((m.BESIDE, self.W.ads_served), ({}, False))
+
+
 class HowLong(Case):
     """What the page is told while MinusPod works. The times are from real runs."""
     ep = {"url": "http://x/episodes/a/abc.mp3?key=K", "length": 1000}

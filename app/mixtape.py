@@ -68,6 +68,7 @@ class Stop(Exception):
 
 # What the web page shows about the work in progress. Memory only: a restart starts afresh.
 NOW = {}                                 # the episode being worked on
+BESIDE = {}                              # the one MinusPod works on while that one is sent to Yoto
 TROUBLE = {"problem": "", "retry": 0}
 LOG = collections.deque(maxlen=200)
 cancel = threading.Event()
@@ -481,7 +482,7 @@ def estimate(job, guess):
     return step, total * (1 - done), total
 
 
-def watch(ep, w):
+def watch(ep, w, show=NOW):
     """Tell the page how far MinusPod is. `w` is this episode's notebook. Only for show, so it may never get in the way."""
     if time.monotonic() - w.get("at", -99) < 5:
         return
@@ -501,14 +502,14 @@ def watch(ep, w):
             out["step"], left, out["total"] = estimate(job, guess)
             out["finish"] = left and time.time() + left
         elif w.get("seen") and not any(map(mine, s.get("queuedEpisodes") or [])):
-            out.update(step="check", finish=time.time(), total=1)  # finished: the next look finds the file
+            out.update(step="check" if show is NOW else "done", finish=time.time(), total=1)  # the next look finds the file
         elif s.get("processingPaused") or (s.get("hold") or {}).get("queuePaused"):
             out["step"] = "paused"
         elif jobs:
             out.update(step="wait", behind=str(jobs[0].get("title") or ""), total=guess or None)
     except Exception:
         pass  # the page then says how long it has been, as it does for a MinusPod without this
-    NOW.update(out)
+    show.update(out)
 
 
 def nap(seconds_, ep, w):
@@ -740,6 +741,46 @@ def publish(s, pl, tries=6):
 
 # --------------------------------------------------------------------- run
 
+def following(i):
+    """The episode MinusPod is needed for after this one, with its playlist: asked for first, then "Next up"."""
+    s = load()
+    each = [(pl, on(s, pl["id"])) for pl in config()["playlists"]]
+    return next(((pl, q) for name in ("queue", "next") for pl, p in each for q in p[name]
+                 if q["id"] != i and not q.get("ready") and (name == "queue" or p["misses"] < MISSES)), (None, None))
+
+
+def beside(i):
+    """While episode `i` is sent to Yoto, have MinusPod start on the next one, and tell the page about it.
+
+    Only a head start: when its turn comes it is fetched and checked like any other. So nothing here may raise.
+    """
+    q = None
+    try:
+        pl, q = following(i)
+        if not q or BESIDE.get("id") == q["id"]:
+            q = None  # nothing to do, or it is being followed already
+            return
+        BESIDE.clear()
+        BESIDE.update(playlist=pl["id"], id=q["id"], show=q["show"], title=q["title"], stage="cleaning", since=time.time())
+        ep, w, quiet = look_up(pl, q), {}, 0
+        try:
+            strict.open(urllib.request.Request(ep["url"], headers={"User-Agent": UA}), timeout=60).close()  # asking starts it
+        except urllib.error.HTTPError as e:
+            e.close()  # "not ready yet", as a rule
+        while BESIDE.get("id") == q["id"] and NOW.get("id") != q["id"] and quiet < 3:
+            p = on(load(), pl["id"])
+            if all(x["id"] != q["id"] for x in p["queue"] + p["next"]):
+                break  # taken back
+            watch(ep, w, BESIDE)
+            quiet = 0 if NOW else quiet + 1
+            time.sleep(POLL or 5)
+    except Exception as e:
+        log(f"  no head start for the next one ({type(e).__name__})")
+    finally:
+        if q and BESIDE.get("id") == q["id"]:
+            BESIDE.clear()
+
+
 def fetch(pl, ep, ahead=False):
     """Clean, check and upload one episode. Slow, so it runs without holding any lock.
 
@@ -760,6 +801,7 @@ def fetch(pl, ep, ahead=False):
             if ahead:
                 return None
             NOW["stage"] = "uploading"
+            threading.Thread(target=beside, args=(ep["id"],), daemon=True).start()
             info = upload(path, sha, ep["length"])
     finally:
         NOW.clear()
