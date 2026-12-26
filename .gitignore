@@ -1,0 +1,14 @@
+# Yours, not the project's
+/private/
+/data/
+.env
+CLAUDE.local.md
+
+# Runtime files, wherever DATA_DIR points
+secrets.json*
+state.json*
+config.json*
+*.lock
+
+__pycache__/
+.DS_Store

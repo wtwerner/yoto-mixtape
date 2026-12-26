@@ -1,0 +1,26 @@
+# Yoto Mixtape
+
+Keeps Yoto Make Your Own cards stocked with ad-free podcast episodes, managed from a web page.
+
+Podcast RSS -> MinusPod (transcribes, cuts ads) -> `app/mixtape.py` (picks, checks, uploads, updates each playlist in place) -> the linked card. `app/web.py` is the JSON API and `app/ui/` the page.
+
+## Decisions to keep
+- Never publish an episode with its ads, including ones picked by hand. A redirect from MinusPod is the original audio. MinusPod also publishes episodes with *possible* ads left in; by default it does so silently, so every feed gets `holdForReview: true` and `inspect()` rejects anything pending, partial or incomplete.
+- Chapter keys come from the episode, not its position, so a saved place survives a refresh. A show's `id` is part of every episode's identity: renaming changes `name`, never `id`.
+- Update the existing playlist, never replace it: only the Yoto app can link a card. Saving replaces the whole document, so `publish()` carries over title, metadata and config.
+- Yoto refresh tokens work once. `token()` renews under a lock and saves at once.
+- Never hold a lock while MinusPod works (it can take hours). Change files only through `editing()`, in short steps, and re-read the state after anything slow. Locks are not re-entrant; take `state` before `secrets`.
+- If Yoto can't be reached, an edit from the page changes nothing: `change()` publishes before the state is saved.
+- Nothing is automatic until someone fills the card the first time.
+- Auto-process stays off in MinusPod, so only picked episodes cost anything.
+- Secrets go into the page but never come out, and that includes feed links, which contain a key. A saved token is never sent to a new address.
+- The page shows feed text as text, never HTML. Keep the CSP, the `X-Mixtape` header check and the host check.
+- Standard library and plain JavaScript only: no dependencies, no build step.
+- MinusPod's image is pinned. Before bumping it, check the fields used in `feeds()` and `inspect()`.
+- Nothing personal in the repo: no names, addresses, hosts or server scripts. Those go in `private/` and `CLAUDE.local.md`, which git ignores.
+
+## Never read, print or commit
+`.env`, `secrets.json`, feed links (they contain a key).
+
+## Tests
+`python3 -W ignore -m unittest discover -s tests` (about 20 s; run the classes at the same time for about 5). `tests/fakes.py` has the fake servers.

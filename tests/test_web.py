@@ -1,0 +1,263 @@
+"""The web page's API, over real HTTP. Run: python3 -m unittest discover -s tests"""
+import http.client, json, re, time, unittest, urllib.parse
+from unittest import mock
+
+from fakes import BASE, Case, at, m, web
+
+
+class Web(Case):
+    def setUp(self):
+        super().setUp()
+        self.server = web.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.cookie = ""
+
+    def http(self, method, path, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=20)
+        c.request(method, path, body, {"Cookie": self.cookie, **{k.replace("_", "-"): v for k, v in headers.items()}})
+        r = c.getresponse()
+        r.body = r.read()
+        c.close()
+        return r
+
+    def do(self, action, code=200, **body):
+        r = self.http("POST", "/api/" + action, json.dumps(body), X_Mixtape="1")
+        self.assertEqual(r.status, code, r.body)
+        if r.getheader("Set-Cookie"):
+            self.cookie = r.getheader("Set-Cookie").split(";")[0]
+        return json.loads(r.body)
+
+    def see(self): return json.loads(self.http("GET", "/api/state").body)
+    def on(self): return self.see()["cards"][0]
+
+
+class Cards(Web):
+    def test_what_the_page_sees_holds_no_secrets(self):
+        self.fill()
+        with m.editing("secrets") as k: k.update(healthcheck_url=BASE + "/ping?secret")
+        self.do("password_save", new="correct horse")
+        raw = self.http("GET", "/api/state").body.decode() + json.dumps(self.do("episode_list", card="main", show="A"))
+        for secret in ("mp_ok", "r0", '"a"', "/discord", "secret", "key=K", "scrypt", m.keys()["session_key"], m.keys()["password"]):
+            self.assertNotIn(secret, raw)
+        c = self.on()
+        self.assertEqual((len(c["card"]), c["title"], c["linked"]), (8, "Podcast Mixtape", True))
+        self.assertEqual([e["leaving"] for e in c["card"]], [False] * 4 + [True] * 4)
+
+    def test_order_remove_keep(self):
+        t = self.fill()
+        ids = [e["id"] for e in self.on()["card"]]
+        self.do("card_order", card="main", ids=ids[::-1] + ["made up"])
+        self.assertEqual(self.titles(), t[::-1])
+        self.do("card_order", card="main", ids=ids[1:])  # one it didn't know about stays in front
+        self.assertEqual(self.titles(), t)
+        self.do("episode_keep", card="main", id=ids[7], on=True)
+        self.do("episode_remove", card="main", id=ids[0])
+        self.do("episode_remove", card="main", id=ids[1], block=True)
+        self.assertEqual(self.titles(), t[2:])
+        self.assertIn("already off", self.do("episode_remove", 400, card="main", id=ids[0])["error"])
+        c = self.on()
+        self.assertEqual([e["keep"] for e in c["card"]], [False] * 5 + [True])
+        self.assertEqual([e["leaving"] for e in c["card"]], [False, False, False, True, True, False])  # two places are empty
+        for i in ids[2:7]:
+            self.do("episode_remove", card="main", id=i)
+        self.assertIn("can't be empty", self.do("episode_remove", 400, card="main", id=ids[7])["error"])
+
+    def test_when_yoto_fails_nothing_changes(self):
+        t = self.fill()
+        self.W.yoto_down = True
+        self.do("episode_remove", 502, card="main", id=self.p()["card"][0])
+        self.assertEqual((len(self.on()["card"]), self.titles()), (8, t))
+
+    def test_add_an_episode(self):
+        self.fill()
+        eps = self.do("episode_list", card="main", show="A")["episodes"]
+        self.assertEqual(len(eps), 32)
+        self.assertNotIn("url", eps[0])
+        notes = {e["title"]: (e["can"], e["note"]) for e in eps if e["note"]}
+        self.assertTrue(notes["Trailer: new season"][0] and not notes["long"][0])
+        e = next(e for e in eps if not e["where"])
+        for _ in range(2):
+            self.do("episode_add", card="main", id=e["id"], show="A", title=e["title"])
+        self.assertEqual([q["id"] for q in self.on()["queue"]], [e["id"]])
+        kick = m.load()["kick"]
+        m.work(at(2026, 12, 26, 13))
+        self.assertEqual(self.titles()[0], "A: " + e["title"])
+        self.assertGreater(kick, 0)
+        self.do("episode_add", 400, card="main", id=e["id"], show="A", title="x")
+        self.do("episode_block", card="main", id="A|A25", title="x", on=True)
+        where = {e["id"]: e["where"] for e in self.do("episode_list", card="main", show="A")["episodes"]}
+        self.assertEqual((where[e["id"]], where["A|A25"]), ("card", "blocked"))
+
+    def test_settings_of_a_card(self):
+        self.fill()
+        ok = dict(card="main", title="Podcast Mixtape", tracks=8, swap=4, day="sat", hour=1, new_days=21)
+        for bad in ({"tracks": 0}, {"tracks": "8"}, {"tracks": True}, {"swap": 9}, {"day": "someday"}, {"hour": 24}, {"title": " "}, {"card": "x"}):
+            self.do("card_save", 400, **{**ok, **bad})
+        self.do("card_save", **{**ok, "title": "Car Trips"})
+        self.assertEqual(self.card()["title"], "Car Trips")
+        self.card()["title"] = "Renamed in the app"
+        self.swap(1)
+        self.assertEqual(self.on()["title"], "Renamed in the app")
+        # A new day waits for its turn instead of swapping at once.
+        yesterday = m.DAYS[(at.now().weekday() - 1) % 7]
+        self.do("card_save", **{**ok, "title": "Renamed in the app", "day": yesterday, "hour": 0})
+        n = len(self.W.hits)
+        self.assertTrue(m.tick("main", at.now()))
+        self.assertEqual(len(self.W.hits), n)
+        # More episodes: the extra places are filled right away.
+        self.do("card_save", **{**ok, "title": "Renamed in the app", "tracks": 10, "day": yesterday, "hour": 0})
+        self.assertTrue(m.tick("main", at.now()))
+        self.assertEqual(len(self.titles()), 10)
+
+    def test_fill_and_swap_buttons(self):
+        m.write("state.json", {})
+        self.do("card_fill", card="main", how="fill")
+        self.assertEqual((self.on()["want"], self.on()["started"]), (8, True))
+        m.tick("main", at.now())
+        self.do("card_fill", card="main", how="swap")
+        self.assertEqual(self.on()["want"], 4)
+        self.do("card_stop", card="main")
+        self.assertEqual(self.on()["want"], 0)
+        self.conf("")
+        self.do("card_fill", 400, card="main", how="fill")
+
+    def test_more_cards(self):
+        self.do("card_delete", 400, card="main")
+        new = self.do("card_add", title="Bedtime")["id"]
+        self.do("show_add", card=new, rss=f"{BASE}/rss/A")
+        cards = self.see()["cards"]
+        self.assertEqual([c["title"] for c in cards], ["Podcast Mixtape", "Bedtime"])
+        self.assertEqual(cards[1]["shows"][0]["id"], "A")  # the same show, so the same MinusPod feed
+        self.do("card_delete", card=new)
+        self.assertEqual((len(self.see()["cards"]), list(m.load()["playlists"])), (1, ["main"]))
+
+
+class Shows(Web):
+    def test_search_and_preview(self):
+        r = self.do("show_search", q="brains & on")["results"]
+        self.assertEqual([(x["name"], x["explicit"]) for x in r], [("Found brains & on", True)])
+        self.assertEqual(self.do("show_search", q=f"{BASE}/rss/Kids")["results"][0]["name"], "Kids <b>show")
+        self.do("show_search", 400, q=f"{BASE}/rss/bad")
+        self.do("show_search", 400, q="http://127.0.0.1:1/x")
+
+    def test_add_edit_remove(self):
+        self.fill()
+        self.do("show_add", card="main", rss=f"{BASE}/rss/new", name="Zed Show")
+        x = m.playlist("main")["shows"][-1]
+        self.assertEqual((x["id"], x["feed"], x["icon"]), ("Zed Show", "zed-show", "Z"))
+        self.assertIn("zed-show", self.W.feeds)
+        self.assertIn("already", self.do("show_add", 400, card="main", rss=f"{BASE}/rss/new/")["error"])
+        self.do("show_add", card="main", rss=f"{BASE}/rss/other", name="Zed Show")  # another podcast by that name
+        self.assertEqual(m.playlist("main")["shows"][-1]["id"], "Zed Show 2")
+        keys, icons = sorted(self.keys().values()), self.W.icons
+        self.do("show_save", card="main", show="A", name="Alpha", icon="x", color="#00ff00")
+        self.assertTrue(any(t.startswith("Alpha: ") for t in self.titles()))
+        self.assertEqual((sorted(self.keys().values()), self.W.icons), (keys, icons + 1))  # same places, new look
+        for bad in ({"icon": "é"}, {"color": "red"}, {"name": ""}, {"show": "nope"}):
+            self.do("show_save", 400, **{**dict(card="main", show="A", name="A", icon="A", color="#00ff00"), **bad})
+        self.do("show_remove", card="main", show="A")
+        self.assertNotIn("A", [x["id"] for x in self.on()["shows"]])
+        self.swap(1)
+        self.assertFalse(any(t.startswith("Alpha") for t in self.titles()))
+
+    def test_uses_the_feed_minuspod_already_has(self):
+        self.W.feeds["mine"] = {"slug": "mine", "sourceUrl": f"{BASE}/rss/dup", "feedUrl": "http://x/mine?key=K"}
+        self.W.feeds["taken"] = {"slug": "taken", "sourceUrl": "http://elsewhere/x", "feedUrl": "http://x/taken?key=K"}
+        self.do("show_add", card="main", rss=f"{BASE}/rss/dup", name="Whatever")
+        self.do("show_add", card="main", rss=f"{BASE}/rss/fresh", name="Taken")
+        self.assertEqual([x["feed"] for x in m.playlist("main")["shows"][-2:]], ["mine", "taken-2"])
+        self.assertNotIn("holdForReview", self.W.feeds["taken"])  # someone else's podcast is left alone
+
+    def test_only_web_links_are_read(self):
+        for bad in ("file:///etc/passwd", "ftp://x/y", "http://", "http://a b/"):
+            self.do("show_add", 400, card="main", rss=bad)
+        with self.assertRaises(ValueError):
+            m.fetch_feed("file:///etc/passwd")
+
+
+class Settings(Web):
+    def test_connect_minuspod(self):
+        self.assertIn("refused", self.do("minuspod_connect", 400, url=BASE, token="wrong")["error"])
+        self.assertIn("Nothing answered", self.do("minuspod_connect", 400, url="http://127.0.0.1:1", token="x")["error"])
+        # The saved token is never sent to a new address by itself.
+        self.assertIn("again", self.do("minuspod_connect", 400, url=BASE.replace("127.0.0.1", "localhost"))["error"])
+        self.do("minuspod_connect", url=BASE + "/", web="http://box:8000/")
+        c = m.config()
+        self.assertEqual((c["minuspod_url"], c["minuspod_web"], m.keys()["minuspod_token"]), (BASE, "http://box:8000", "mp_ok"))
+        self.do("minuspod_connect", 400, url=BASE, web="javascript:alert(1)")
+
+    def test_yoto_sign_in(self):
+        with m.editing("secrets") as k: k.update(client_id="", tokens={})
+        self.assertFalse(self.see()["ready"]["yoto"])
+        def begin():
+            return urllib.parse.parse_qs(urllib.parse.urlsplit(self.do("yoto_start", client_id="cid")["url"]).query)["state"][0]
+        st = begin()
+        self.do("yoto_finish", 400, address=m.REDIRECT + "?code=zz&state=wrong")
+        self.do("yoto_finish", address=f" {m.REDIRECT}?code=zz&state={st} ")
+        self.assertTrue(self.see()["ready"]["yoto"])
+        self.assertEqual(m.keys()["client_id"], "cid")
+        self.do("yoto_finish", 400, address=f"{m.REDIRECT}?code=zz&state={st}")  # once only
+        # When the browser is on the same machine, Yoto sends it straight here.
+        self.do("password_save", new="correct horse")
+        st, self.cookie = begin(), ""
+        self.assertEqual(self.http("GET", "/callback?code=zz&state=wrong").status, 400)
+        r = self.http("GET", "/callback?code=zz&state=" + st)
+        self.assertEqual((r.status, r.getheader("Location")), (303, "/#settings"))
+
+    def test_alerts(self):
+        self.do("alerts_save", discord="")
+        self.assertFalse(self.see()["settings"]["discord"])
+        self.do("alerts_test", 400)
+        self.do("alerts_save", discord=BASE + "/discord", healthcheck=BASE + "/ping")
+        self.do("alerts_test")
+        self.assertEqual(len(self.W.discord), 1)
+        self.do("ads_save", allow_unsure=True, max_wait=60)
+        self.assertEqual((m.config()["allow_unsure"], m.config()["max_wait"], m.keys()["healthcheck_url"]), (True, 60, BASE + "/ping"))
+
+    def test_password(self):
+        self.do("password_save", 400, new="short")
+        self.do("password_save", new="correct horse")
+        self.assertEqual(self.http("GET", "/api/state").status, 200)  # whoever set it stays in
+        mine, self.cookie = self.cookie, ""
+        self.assertEqual(self.http("GET", "/api/state").status, 401)
+        self.do("card_stop", 401, card="main")
+        with mock.patch.object(web.time, "sleep"):
+            self.do("login", 400, password="wrong")
+        for forged in ("mixtape=99999999999." + "0" * 64, "mixtape=1." + mine.split(".")[1], mine[:-1] + "x"):
+            self.cookie = forged
+            self.assertEqual(self.http("GET", "/api/state").status, 401)
+        self.do("login", password="correct horse")
+        self.assertEqual(self.http("GET", "/api/state").status, 200)
+        with mock.patch.object(web.time, "sleep"):
+            self.do("password_save", 400, password="wrong", new="another one")
+        self.do("password_save", password="correct horse", new="another one")
+        self.cookie = mine
+        self.assertEqual(self.http("GET", "/api/state").status, 401)  # changing it signs out the others
+        m.reset_password()
+        self.assertEqual(self.http("GET", "/api/state").status, 200)
+
+    def test_other_sites_are_refused(self):
+        post = lambda **h: self.http("POST", "/api/card_stop", '{"card":"main"}', **h).status
+        self.assertEqual(post(), 403)  # a form on another site can't add the header
+        self.assertEqual(post(X_Mixtape="1"), 200)
+        for host, code in (("evil.example.com", 403), ("127.0.0.1.evil.com", 403), ("", 403), ("tower.local:8787", 200), ("tower", 200),
+                           ("box.tail1234.ts.net:18787", 200), ("192.168.1.5:8787", 200), ("[::1]:8787", 200), ("cards.example.org", 200)):
+            self.assertEqual((host, self.http("GET", "/api/state", Host=host).status), (host, code))
+            self.assertEqual((host, post(X_Mixtape="1", Host=host)), (host, code))
+
+    def test_odd_requests(self):
+        for path in ("/../mixtape.py", "/app.js/../../mixtape.py", "/data/secrets.json", "/nope"):
+            self.assertEqual(self.http("GET", path).status, 404)
+        self.assertEqual(self.http("GET", "/healthz", Host="anything.example").status, 200)
+        r = self.http("GET", "/")
+        self.assertIn("default-src 'none'", r.getheader("Content-Security-Policy"))
+        for q in ("g=B&c=e8772e", "g=&c=zzz", "", "g=%F0%9F%8E%A7&c=123456"):
+            self.assertTrue(self.http("GET", "/icon.png?" + q).body.startswith(b"\x89PNG"))
+        for body, code in (("[1]", 400), ("{", 400), ("x" * 200_001, 413)):
+            self.assertEqual(self.http("POST", "/api/card_stop", body, X_Mixtape="1").status, code)
+        self.assertEqual(self.http("POST", "/api/serve", "{}", X_Mixtape="1").status, 404)
+
+
+if __name__ == "__main__":
+    unittest.main(warnings="ignore")

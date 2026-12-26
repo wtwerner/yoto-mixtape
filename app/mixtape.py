@@ -1,0 +1,989 @@
+#!/usr/bin/env python3
+"""Yoto Mixtape: keeps Make Your Own cards stocked with ad-free podcast episodes.
+
+MinusPod removes the ads. This program picks episodes, waits for the clean audio,
+checks nothing doubtful was left in, uploads it to your Yoto library and updates
+the same playlist in place, so a card you linked once keeps changing on its own.
+You manage it in the browser (web.py). Python standard library only.
+
+  mixtape.py                  run: web page and scheduled refreshes
+  mixtape.py run              ask the running copy for a refresh now
+  mixtape.py check            show what is on each card and test the connections
+  mixtape.py reset-password   remove the web page's password
+"""
+import base64, collections, contextlib, datetime as dt, email.utils, fcntl, hashlib, json, os, random, re
+import secrets, signal, struct, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zlib
+import xml.etree.ElementTree as ET
+
+env = os.environ.get
+DATA = env("DATA_DIR", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
+API = env("YOTO_API", "https://api.yotoplay.com")
+LOGIN = env("YOTO_LOGIN", "https://login.yotoplay.com")
+SEARCH = env("PODCAST_SEARCH", "https://itunes.apple.com/search")
+MINUSPOD = env("MINUSPOD_URL", "http://minuspod:8000").rstrip("/")  # only until one is saved in Settings
+REDIRECT = "http://127.0.0.1:8787/callback"   # the address registered with Yoto
+POLL = float(env("POLL_SECONDS", "0"))        # 0 = do what MinusPod asks
+MAX_CARD = int(4.8 * 3600)                    # Yoto allows 5 h per card
+MAX_CARD_BYTES = 480_000_000                  # and 500 MB
+MAX_TRACK, MIN_TRACK = 60 * 60, 4 * 60
+MAX_BYTES = 100_000_000
+MAX_FEED = 40_000_000
+FORGIVE = 14 * 86400                          # a failed episode gets another chance after this
+SKIP = re.compile(r"\b(trailer|promo|coming soon|introducing|sneak peek|announcement)\b", re.I)
+RERUN = re.compile(r"\W*\b(encore|rerun|re-?release|re-?broadcast)\b\W*", re.I)
+UA = "YotoMixtape/2.0"
+ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+COLORS = ["#e8772e", "#2f7de1", "#2fa35a", "#8a4fd0", "#d13b52", "#0d8f8f", "#b0681a", "#c2378f", "#5a6b1e", "#4a55c7"]
+
+
+class Skip(Exception):
+    """This episode can't be used. Three strikes rest it for two weeks."""
+    def __init__(self, msg, strikes=1):
+        super().__init__(msg)
+        self.strikes = strikes
+
+
+class Unsure(Exception):
+    """MinusPod thinks an ad may still be in there. Not the episode's fault; look again in a few days."""
+
+
+class Cancelled(Exception):
+    """Someone pressed Skip."""
+
+
+class Stop(Exception):
+    """Needs a person to fix something."""
+
+
+# What the web page shows about the work in progress. Memory only: a restart starts afresh.
+NOW = {}                                 # the episode being worked on
+TROUBLE = {"problem": "", "retry": 0}
+LOG = collections.deque(maxlen=200)
+cancel = threading.Event()
+
+
+def log(msg):
+    line = f"{dt.datetime.now():%Y-%m-%d %H:%M} {msg}"
+    LOG.append(line)
+    print(line, flush=True)
+
+
+# ------------------------------------------------------------------- files
+# config.json: what you chose. state.json: what is on the cards. secrets.json: keys and sign-ins.
+# Every change is a short read-change-write under a lock. Nothing holds one while MinusPod
+# works, which can take hours, so a card can be edited during a refresh.
+
+def read(name, defaults):
+    try:
+        with open(os.path.join(DATA, name)) as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        d = {}
+    for k, v in defaults.items():
+        d.setdefault(k, v)
+    return d
+
+
+def write(name, d):
+    os.makedirs(DATA, exist_ok=True)
+    path = os.path.join(DATA, name)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(d, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".tmp", path)
+
+
+@contextlib.contextmanager
+def lock(name, wait=True):
+    """One holder at a time, across threads and processes. Not re-entrant."""
+    os.makedirs(DATA, exist_ok=True)
+    with open(os.path.join(DATA, name + ".lock"), "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            raise Stop("Yoto Mixtape is already running with this data folder.")
+        yield
+
+
+@contextlib.contextmanager
+def editing(name):
+    """Change config, state or secrets. If the block raises, nothing is saved."""
+    with lock(name):
+        d = {"config": config, "state": load, "secrets": keys}[name]()
+        yield d
+        write(name + ".json", d)
+
+
+def new_playlist(pid):
+    return {"id": pid, "tracks": 8, "swap": 4, "day": "sat", "hour": 1, "new_days": 21, "shows": []}
+
+
+def config():
+    return read("config.json", {"minuspod_url": MINUSPOD, "minuspod_web": "", "allow_unsure": False,
+                                "max_wait": 240, "playlists": [new_playlist("main")]})
+
+
+def playlist(pid):
+    return next((p for p in config()["playlists"] if p["id"] == pid), None)
+
+
+def load():
+    # kick: raised whenever there is something new to do, so the main loop wakes up
+    return read("state.json", {"playlists": {}, "icons": {}, "kick": 0})
+
+
+def on(s, pid):
+    """One playlist's part of the state."""
+    p = s["playlists"].setdefault(pid, {})
+    for k, v in {"card_id": "", "title": "Podcast Mixtape", "rename": False, "card": [], "library": {}, "used": {},
+                 "skipped": {}, "blocked": {}, "keep": [], "queue": [],
+                 "started": False,           # nothing is automatic until someone starts it
+                 "due": "", "want": 0,       # the last refresh begun, and episodes it still has to add
+                 "fill": False}.items():     # filling empty places, rather than swapping
+        p.setdefault(k, v)
+    return p
+
+
+def keys():
+    return read("secrets.json", {"client_id": "", "minuspod_token": "", "tokens": {}, "discord_webhook": "",
+                                 "healthcheck_url": "", "password": "", "session_key": ""})
+
+
+def kick():
+    with editing("state") as s:
+        s["kick"] += 1
+
+
+# -------------------------------------------------------------------- http
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+plain = urllib.request.build_opener()
+strict = urllib.request.build_opener(NoRedirect)
+
+
+def request(method, url, headers, body=None, raw=None, ctype="application/json", timeout=120, tries=6):
+    """JSON request that rides out rate limits and blips. `headers` is called on each attempt."""
+    data = raw if raw is not None else json.dumps(body).encode() if body is not None else None
+    for attempt in range(tries):
+        req = urllib.request.Request(url, data, method=method, headers={
+            "Accept": "application/json", "Content-Type": ctype, "User-Agent": UA, **headers()})
+        pause = 2 ** attempt
+        try:
+            with plain.open(req, timeout=timeout) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            e.detail = e.read()[:300].decode("utf-8", "replace")
+            if e.code != 429 and e.code < 500 or attempt == tries - 1:
+                raise
+            if (e.headers.get("Retry-After") or "").isdigit():
+                pause = min(max(pause, int(e.headers["Retry-After"])), 90)
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == tries - 1:
+                raise
+        time.sleep(POLL or pause)
+
+
+def form(url, **data):
+    req = urllib.request.Request(url, urllib.parse.urlencode(data).encode(), {"User-Agent": UA})
+    with plain.open(req, timeout=30) as r:
+        return json.load(r)
+
+
+def token():
+    # Yoto's refresh tokens work once, so only one process may renew, and it saves the new one straight away.
+    with lock("secrets"):
+        k = keys()
+        t = k["tokens"]
+        if not t.get("refresh_token"):
+            raise Stop("Not connected to Yoto yet. Sign in under Settings.")
+        if t.get("expires", 0) > time.time() + 120:
+            return t["access_token"]
+        try:
+            r = form(LOGIN + "/oauth/token", grant_type="refresh_token", client_id=k["client_id"],
+                     refresh_token=t["refresh_token"])
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401, 403):
+                raise Stop("The Yoto sign-in expired. Sign in again under Settings.")
+            raise
+        keep_tokens(k, r)
+        write("secrets.json", k)
+        return k["tokens"]["access_token"]
+
+
+def keep_tokens(k, r):
+    k["tokens"] = {"access_token": r["access_token"],
+                   "refresh_token": r.get("refresh_token") or k["tokens"].get("refresh_token"),
+                   "expires": time.time() + int(r.get("expires_in", 3600))}
+
+
+def api(method, path, body=None, **kw):
+    return request(method, API + path, lambda: {"Authorization": "Bearer " + token()}, body, **kw)
+
+
+def minuspod(method, path, body=None, **kw):
+    t = keys()["minuspod_token"]
+    if not t:
+        raise Stop("Not connected to MinusPod yet. Connect it under Settings.")
+    try:
+        return request(method, config()["minuspod_url"] + "/api/v1" + path,
+                       lambda: {"Authorization": "Bearer " + t}, body, **kw)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise Stop("MinusPod refused the API token. Make a new one and paste it under Settings.")
+        raise
+
+
+def notify(msg):
+    """Post to Discord if a webhook is set. Never gets in the way. True if it was sent."""
+    url = keys()["discord_webhook"]
+    if not url:
+        return False
+    try:
+        body = {"content": msg[:1900], "allowed_mentions": {"parse": []}}  # titles come from feeds
+        plain.open(urllib.request.Request(url, json.dumps(body).encode(), {
+            "Content-Type": "application/json", "User-Agent": UA}), timeout=20).close()
+        return True
+    except Exception as e:  # don't log the URL: it is a secret
+        log(f"Discord message not sent ({type(e).__name__})")
+        return False
+
+
+def ping():
+    """Tell a healthchecks.io-style monitor the cards are up to date. It alerts when these stop."""
+    url = keys()["healthcheck_url"]
+    try:
+        if url:
+            plain.open(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=10).close()
+    except (OSError, ValueError):
+        pass  # a network blip; a run of misses is what raises the alert
+
+
+# ----------------------------------------------------------------- sign-in
+
+SIGNING_IN = {}  # the Yoto sign-in under way; it is over in a minute, so memory will do
+
+
+def yoto_link(client_id):
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    verifier, st = b64(secrets.token_bytes(48)), b64(secrets.token_bytes(16))
+    SIGNING_IN.clear()
+    SIGNING_IN.update(state=st, verifier=verifier, client_id=client_id)
+    return LOGIN + "/authorize?" + urllib.parse.urlencode({
+        "audience": "https://api.yotoplay.com", "response_type": "code", "client_id": client_id,
+        "scope": "offline_access user:content:view user:content:manage user:icons:manage",
+        "redirect_uri": REDIRECT, "state": st, "code_challenge_method": "S256",
+        "code_challenge": b64(hashlib.sha256(verifier.encode()).digest())})
+
+
+def yoto_finish(address):
+    """`address` is where the browser ended up after signing in."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(address.strip()).query)
+    if not SIGNING_IN or q.get("state") != [SIGNING_IN["state"]]:
+        raise Stop("That address isn't from this sign-in. Start again with Sign in to Yoto.")
+    if "error" in q:
+        raise Stop("Yoto said: " + q.get("error_description", q["error"])[0][:300])
+    if "code" not in q:
+        raise Stop("That address has no sign-in code in it. Copy the whole address.")
+    go = dict(SIGNING_IN)
+    SIGNING_IN.clear()
+    try:
+        r = form(LOGIN + "/oauth/token", grant_type="authorization_code", client_id=go["client_id"],
+                 code_verifier=go["verifier"], code=q["code"][0], redirect_uri=REDIRECT)
+    except urllib.error.HTTPError as e:
+        raise Stop(f"Yoto didn't accept that ({e.code}). Check the client ID, then sign in again.")
+    with editing("secrets") as k:
+        k["client_id"] = go["client_id"]
+        keep_tokens(k, r)
+    kick()
+
+
+# ------------------------------------------------------------------- feeds
+
+def seconds(text):
+    try:
+        n = 0
+        for part in (text or "").strip().split(":"):
+            n = n * 60 + int(float(part))
+        return n
+    except ValueError:
+        return 0
+
+
+def slug(name):
+    return (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+            or "show-" + hashlib.sha256(name.encode()).hexdigest()[:8])
+
+
+def feeds(shows, must=False, **kw):
+    """MinusPod's feed link for each show, adding any it doesn't have yet."""
+    have = {f["slug"]: f for f in minuspod("GET", "/feeds", **kw)["feeds"]}
+    # No sound where an ad was, and flag doubtful ads: by default MinusPod leaves those in without a word.
+    want = {"audioReplacementSoundOverride": False, "holdForReview": True}
+    out = {}
+    for x in shows:
+        name = x["feed"]
+        f = have.get(name)
+        try:
+            if not f:
+                log(f"Adding {x['name']} to MinusPod")
+                # Auto-process off: only the episodes picked for a card cost anything.
+                f = minuspod("POST", "/feeds", {"sourceUrl": x["rss"], "slug": name, "maxEpisodes": 500,
+                                                "autoProcessOverride": False, "onlyExposeProcessedEpisodes": False}, **kw)
+            if any(f.get(k) is not v for k, v in want.items()):
+                minuspod("PATCH", "/feeds/" + name, want, **kw)
+        except urllib.error.HTTPError as e:
+            log(f"{x['name']}: MinusPod said {e.code} {e.detail}")
+            if must:
+                raise Stop(f"MinusPod could not add this show ({e.code}). Its log or feed list may say why.")
+            continue  # leave the show out rather than risk its ads
+        out[x["id"]] = f["feedUrl"]
+    return out
+
+
+def local(url):
+    """Reach MinusPod at the address that works from here, whatever its links say."""
+    home = urllib.parse.urlsplit(config()["minuspod_url"])
+    return urllib.parse.urlsplit(url)._replace(scheme=home.scheme, netloc=home.netloc).geturl()
+
+
+def fetch_feed(url, timeout=90):
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib would open file: links too
+        raise ValueError("not a web address")
+    with plain.open(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=timeout) as r:
+        data = r.read(MAX_FEED + 1)
+    if len(data) > MAX_FEED:
+        raise ValueError("the feed is too large")
+    return ET.fromstring(data)
+
+
+def episodes(show_id, feed, every=False):
+    """Episodes fit for the automatic pick, or with `every` all of them, each with a note on why it isn't."""
+    out = []
+    for it in fetch_feed(local(feed)).iter("item"):
+        enc, title = it.find("enclosure"), (it.findtext("title") or "").strip()
+        if enc is None or not enc.get("url") or not title:
+            continue
+        length, note, can = seconds(it.findtext(ITUNES + "duration")), "", True
+        if SKIP.search(title) or (it.findtext(ITUNES + "episodeType") or "full").strip().lower() == "trailer":
+            note = "Looks like a trailer, so it is never picked automatically"
+        elif length > MAX_TRACK:
+            note, can = "Longer than Yoto's 60 minute limit", False
+        elif length and length < MIN_TRACK:
+            note = "Under 4 minutes, so it is never picked automatically"
+        if note and not every:
+            continue
+        try:
+            pub = email.utils.parsedate_to_datetime(it.findtext("pubDate")).timestamp()
+        except (TypeError, ValueError):
+            pub = 0
+        out.append({"id": show_id + "|" + (it.findtext("guid") or title).strip(), "show": show_id, "title": title,
+                    "same": show_id + "|" + RERUN.sub(" ", title).strip().lower(),  # an encore is the same episode
+                    "url": local(enc.get("url")), "pub": pub, "length": length, "note": note, "can": can})
+    return out
+
+
+def pick(pl, p, pool, tried):
+    """New releases first, then the back catalogue of whichever show is least on the card."""
+    now = time.time()
+    resting = {i for i, x in p["skipped"].items()
+               if x["t"] > now - (6 * 86400 if x["unsure"] else FORGIVE) and (x["unsure"] or x["n"] >= 3)}
+    out = resting | set(p["blocked"]) | set(p["card"]) | {q["id"] for q in p["queue"]} | tried
+    free = [e for e in pool if e["id"] not in out]
+    heard = {u["same"] for u in p["used"].values()}
+    unused = [e for e in free if e["id"] not in p["used"] and e["same"] not in heard]
+    new = [e for e in unused if e["pub"] > now - pl["new_days"] * 86400]
+    if new:
+        return max(new, key=lambda e: e["pub"])
+    if not free:
+        return None
+    on_card = [p["library"][i]["show"] for i in p["card"]]
+    recent = on_card[0] if on_card else ""
+    group = unused or free
+    names = {e["show"] for e in group}
+    show = min(names, key=lambda n: (on_card.count(n), n == recent, random.random()))
+    group = [e for e in group if e["show"] == show]
+    return random.choice(group) if unused else min(group, key=lambda e: p["used"].get(e["id"], {"t": 0})["t"])
+
+
+def details(ep):
+    m = re.search(r"/episodes/([^/]+)/([^/]+?)(?:-v\d+)?\.mp3$", urllib.parse.urlsplit(ep["url"]).path)
+    return minuspod("GET", f"/feeds/{m[1]}/episodes/{m[2]}") if m else {}
+
+
+def inspect(ep):
+    """MinusPod publishes an episode even when it left a possible ad in for someone to review. Catch those."""
+    d, allow = details(ep), config()["allow_unsure"]
+    if d.get("processedMode") not in (None, "standard"):
+        raise Skip(f"MinusPod processed it as \"{d['processedMode']}\", so ads were not cut")
+    held = len(d.get("pendingReviewMarkers") or [])
+    if held and not allow:
+        raise Unsure(f"{held} possible ad{'s' * (held > 1)} left in for you to review in MinusPod")
+    if (d.get("partialDetection") or d.get("incompleteCoverage")) and not allow:
+        raise Unsure("MinusPod could not check all of it for ads")
+
+
+def nap(seconds_):
+    if cancel.wait(POLL or seconds_):
+        raise Cancelled()
+
+
+def download(ep, path):
+    """Fetch the ad-free file, waiting while MinusPod works on it.
+
+    A redirect means MinusPod is handing over the original, ads included, so it is refused.
+    """
+    deadline, said = time.time() + config()["max_wait"] * 60, False
+    while True:
+        pause = 60
+        try:
+            with strict.open(urllib.request.Request(ep["url"], headers={"User-Agent": UA}), timeout=300) as r:
+                sha, size = hashlib.sha256(), 0
+                with open(path, "wb") as f:
+                    while chunk := r.read(262144):
+                        size += len(chunk)
+                        if size > MAX_BYTES:
+                            raise Skip("larger than Yoto's 100 MB limit", 3)
+                        sha.update(chunk)
+                        f.write(chunk)
+                want = r.headers.get("Content-Length")
+                if size < 10000 or want and int(want) != size:
+                    raise Skip("incomplete download")
+                return sha.hexdigest()
+        except urllib.error.HTTPError as e:
+            body = e.read()[:300].decode("utf-8", "replace")
+            if e.code == 401:
+                raise Skip("MinusPod refused the feed key")
+            if "cannot start episode processing" in body:
+                raise Stop("Turn on Authenticated feeds in MinusPod (Settings > Data and security > Security).")
+            if 300 <= e.code < 400:
+                raise Skip("MinusPod offered the original with ads")
+            if e.code == 410:
+                raise Skip("MinusPod gave up on it: " + str(details(ep).get("error") or "no reason given")[:200], 3)
+            if e.code not in (429, 502, 503, 504):
+                raise Skip(f"MinusPod answered {e.code}")
+            if (e.headers.get("Retry-After") or "").isdigit():
+                pause = min(max(int(e.headers["Retry-After"]), 15), 300)
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            pass  # MinusPod is restarting or busy; the deadline still applies
+        if time.time() + pause > deadline:
+            raise Skip("MinusPod did not finish in time")
+        if not said:
+            log("  waiting for MinusPod to clean it")
+            said = True
+        nap(pause)
+
+
+# -------------------------------------------------------------------- yoto
+
+def put(url, path):
+    for attempt in range(4):
+        try:
+            with open(path, "rb") as f:
+                req = urllib.request.Request(url, f, method="PUT", headers={
+                    "Content-Type": "audio/mpeg", "Content-Length": str(os.path.getsize(path))})
+                return plain.open(req, timeout=900).close()
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if attempt == 3:
+                raise Skip(f"upload to Yoto failed ({e})")
+            time.sleep(POLL or 10 * (attempt + 1))
+
+
+def upload(path, sha, length):
+    q = urllib.parse.urlencode({"sha256": sha, "filename": sha[:16] + ".mp3"})
+    try:
+        up = api("GET", "/media/transcode/audio/uploadUrl?" + q)["upload"]
+    except urllib.error.HTTPError as e:
+        raise Skip(f"Yoto refused the upload ({e.code} {e.detail})")
+    if up.get("uploadUrl"):  # missing when Yoto already has this file
+        put(up["uploadUrl"], path)
+    for _ in range(300):
+        try:
+            # loudnorm evens out volume, so one show isn't louder than the next.
+            t = api("GET", f"/media/upload/{up['uploadId']}/transcoded?loudnorm=true").get("transcode") or {}
+        except urllib.error.HTTPError as e:
+            if e.code not in (404, 409, 425):  # not ready yet
+                raise Skip(f"Yoto could not convert it ({e.code} {e.detail})")
+            t = {}
+        if t.get("transcodedSha256"):
+            info = t.get("transcodedInfo") or {}
+            return {"sha": t["transcodedSha256"], "duration": int(info.get("duration") or length),
+                    "size": int(info.get("fileSize") or os.path.getsize(path)), "channels": info.get("channels"),
+                    "format": info.get("format") or "opus"}
+        time.sleep(POLL or 3)
+    raise Skip("Yoto did not finish converting it")
+
+
+FONT = {k: v for k, v in (line.split(" ", 1) for line in """\
+? 01110 10001 00001 00110 00100 00000 00100
+! 00100 00100 00100 00100 00100 00000 00100
+0 01110 10001 10011 10101 11001 10001 01110
+1 00100 01100 00100 00100 00100 00100 01110
+2 01110 10001 00001 00010 00100 01000 11111
+3 11110 00001 00001 01110 00001 00001 11110
+4 00010 00110 01010 10010 11111 00010 00010
+5 11111 10000 11110 00001 00001 10001 01110
+6 01110 10000 10000 11110 10001 10001 01110
+7 11111 00001 00010 00100 01000 01000 01000
+8 01110 10001 10001 01110 10001 10001 01110
+9 01110 10001 10001 01111 00001 00001 01110
+A 01110 10001 10001 11111 10001 10001 10001
+B 11110 10001 10001 11110 10001 10001 11110
+C 01110 10001 10000 10000 10000 10001 01110
+D 11110 10001 10001 10001 10001 10001 11110
+E 11111 10000 10000 11110 10000 10000 11111
+F 11111 10000 10000 11110 10000 10000 10000
+G 01110 10001 10000 10111 10001 10001 01110
+H 10001 10001 10001 11111 10001 10001 10001
+I 01110 00100 00100 00100 00100 00100 01110
+J 00111 00010 00010 00010 00010 10010 01100
+K 10001 10010 10100 11000 10100 10010 10001
+L 10000 10000 10000 10000 10000 10000 11111
+M 10001 11011 10101 10101 10001 10001 10001
+N 10001 11001 10101 10011 10001 10001 10001
+O 01110 10001 10001 10001 10001 10001 01110
+P 11110 10001 10001 11110 10000 10000 10000
+Q 01110 10001 10001 10001 10101 10010 01101
+R 11110 10001 10001 11110 10100 10010 10001
+S 01111 10000 10000 01110 00001 00001 11110
+T 11111 00100 00100 00100 00100 00100 00100
+U 10001 10001 10001 10001 10001 10001 01110
+V 10001 10001 10001 10001 10001 01010 00100
+W 10001 10001 10001 10101 10101 11011 10001
+X 10001 10001 01010 00100 01010 10001 10001
+Y 10001 10001 01010 00100 00100 00100 00100
+Z 11111 00001 00010 00100 01000 10000 11111""".splitlines())}
+
+
+def icon_png(glyph, color):
+    """A 16x16 coloured disc with a letter, so a child can tell the shows apart."""
+    rgb = bytes(int(color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) + b"\xff"
+    px = [[rgb if (x - 7.5) ** 2 + (y - 7.5) ** 2 <= 62 else bytes(4) for x in range(16)] for y in range(16)]
+    for y, row in enumerate(FONT.get(glyph.upper(), FONT["?"]).split()):
+        for x, bit in enumerate(row):
+            if bit == "1":
+                px[y + 4][x + 5] = b"\xff\xff\xff\xff"
+    rows = b"".join(b"\0" + b"".join(r) for r in px)
+    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 6, 0, 0, 0))
+            + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
+
+
+def icon(s, show, tries=6):
+    key = f"{show['id']}|{show['icon']}|{show['color']}"
+    if key not in s["icons"]:
+        try:
+            r = api("POST", "/media/displayIcons/user/me/upload?autoConvert=true&filename=" + slug(show["id"]),
+                    raw=icon_png(show["icon"], show["color"]), ctype="image/png", tries=tries)
+            s["icons"][key] = "yoto:#" + r.get("displayIcon", r)["mediaId"]
+        except (urllib.error.URLError, KeyError, ValueError) as e:
+            log(f"  icon for {show['name']} not added: {e}")
+            return None
+    return s["icons"][key]
+
+
+def chapter_key(i):
+    """A player's saved place follows this key, so an episode keeps the same one all its life."""
+    return hashlib.sha256(i.encode()).hexdigest()[:12]
+
+
+def publish(s, pl, tries=6):
+    """Make the Yoto playlist match the state. The caller holds the state and saves it."""
+    p = on(s, pl["id"])
+    shows = {x["id"]: x for x in pl["shows"]}
+    used_shows = {p["library"][i]["show"] for i in p["card"]}
+    icons = {n: icon(s, x, tries) for n, x in shows.items() if n in used_shows}
+    chapters = []
+    for n, i in enumerate(p["card"], 1):
+        e = p["library"][i]
+        if icons.get(e["show"]):
+            e["icon"] = icons[e["show"]]  # remembered for a kept episode whose show is later removed
+        e["name"] = shows[e["show"]]["name"] if e["show"] in shows else e.get("name", e["show"])
+        label = f"{e['name']}: {e['title']}"[:200]
+        key, display = chapter_key(i), {"icon16x16": e.get("icon")}
+        track = {"key": key, "title": label, "overlayLabel": str(n), "trackUrl": "yoto:#" + e["sha"],
+                 "type": "audio", "format": e["format"], "duration": e["duration"], "fileSize": e["size"],
+                 "display": display}
+        if e.get("channels") in ("stereo", "mono"):
+            track["channels"] = e["channels"]
+        chapters.append({"key": key, "title": label, "overlayLabel": str(n), "tracks": [track],
+                         "duration": e["duration"], "fileSize": e["size"], "display": display})
+    size = sum(c["fileSize"] for c in chapters)
+    body = {"title": p["title"], "metadata": {"description": "Restocked automatically.", "category": "stories"},
+            "content": {"chapters": chapters, "playbackType": "linear", "config": {"resumeTimeout": 2592000}}}
+    if p["card_id"]:
+        try:
+            old = api("GET", "/content/" + p["card_id"], tries=tries)
+            old = old.get("card", old)
+            # Saving replaces the whole playlist, so carry over what was set in the Yoto app:
+            # its name (unless renamed here), cover picture and playback options.
+            if not p["rename"]:
+                p["title"] = body["title"] = old.get("title") or p["title"]
+            body["metadata"] = old.get("metadata") or body["metadata"]
+            for k in ("config", "playbackType"):
+                if (old.get("content") or {}).get(k):
+                    body["content"][k] = old["content"][k]
+            body["cardId"] = p["card_id"]
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            p["card_id"] = ""
+            log("NEEDS YOU: the playlist was deleted from Yoto, so a new one is being made.")
+    body["metadata"]["media"] = {"duration": sum(c["duration"] for c in chapters), "fileSize": size,
+                                 "readableFileSize": round(size / 1048576, 1)}
+    r = api("POST", "/content", body, tries=tries)
+    p["rename"] = False
+    if not p["card_id"]:
+        p["card_id"] = r.get("card", r)["cardId"]
+        msg = f'The playlist "{p["title"]}" is ready. Link it to a Make Your Own card in the Yoto app.'
+        log("NEEDS YOU: " + msg)
+        notify("🎧 " + msg)
+    p["library"] = {i: p["library"][i] for i in p["card"]}
+    p["keep"] = [i for i in p["keep"] if i in p["card"]]
+
+
+# --------------------------------------------------------------------- run
+
+def fetch(pl, ep):
+    """Clean, check and upload one episode. Slow, so it runs without holding any lock."""
+    cancel.clear()
+    NOW.update(playlist=pl["id"], id=ep["id"], show=ep["show"], title=ep["title"], stage="cleaning", since=time.time())
+    log(f"{ep['show']}: {ep['title']}")
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "a.mp3")
+            sha = download(ep, path)
+            inspect(ep)
+            if cancel.is_set():
+                raise Cancelled()
+            NOW["stage"] = "uploading"
+            info = upload(path, sha, ep["length"])
+    finally:
+        NOW.clear()
+    if not info["duration"]:
+        raise Skip("Yoto did not report how long it is")
+    if info["duration"] > MAX_TRACK:
+        raise Skip("longer than Yoto's 60 minute limit", 3)
+    return info
+
+
+def leaving(p, new=None):
+    """Episodes in the order they come off the card: longest on it first, never the kept ones."""
+    where = {i: n for n, i in enumerate(p["card"])}
+    return sorted((i for i in p["card"] if i != new and i not in p["keep"]),
+                  key=lambda i: (p["library"][i].get("added", 0), -where[i]))
+
+
+def trim(pl, p, new):
+    """Drop the oldest until it fits. False if only the new one could go, so it did."""
+    lib = p["library"]
+    while (len(p["card"]) > pl["tracks"] or sum(lib[i]["duration"] for i in p["card"]) > MAX_CARD
+           or sum(lib[i]["size"] for i in p["card"]) > MAX_CARD_BYTES):
+        old = leaving(p, new)
+        if not old:
+            p["card"].remove(new)
+            return False
+        log(f"  off: {lib[old[0]]['title']}")
+        p["card"].remove(old[0])
+    return True
+
+
+def place(pid, ep, info, auto):
+    """Put a finished episode on the card. "added", "swapped", or "full" when it didn't fit."""
+    with editing("state") as s:
+        pl, p = playlist(pid), on(s, pid)
+        if not pl or not auto and all(q["id"] != ep["id"] for q in p["queue"]):
+            raise Cancelled()  # taken back while it was being cleaned
+        names = {x["id"] for x in pl["shows"]}  # a removed show's episodes leave now, except kept ones
+        p["card"] = [i for i in p["card"] if i != ep["id"] and (p["library"][i]["show"] in names or i in p["keep"])]
+        before = len(p["card"])
+        p["library"][ep["id"]] = {"show": ep["show"], "title": ep["title"], "added": time.time(), **info}
+        p["card"].insert(0, ep["id"])
+        p["queue"] = [q for q in p["queue"] if q["id"] != ep["id"]]
+        if not trim(pl, p, ep["id"]):
+            p["library"].pop(ep["id"])
+            log("Everything on the card is kept, so nothing new fits.")
+            return "full"
+        p["used"][ep["id"]] = {"t": time.time(), "same": ep["same"]}
+        p["skipped"].pop(ep["id"], None)
+        if auto:
+            p["want"] = max(p["want"] - 1, 0)
+        publish(s, pl)
+        log("  on the card")
+        return "added" if len(p["card"]) > before else "swapped"
+
+
+def note_skip(pid, ep, why, strikes=0, unsure=False):
+    log(f"  skipped: {why}")
+    with editing("state") as s:
+        p = on(s, pid)
+        p["queue"] = [q for q in p["queue"] if q["id"] != ep["id"]]
+        x = p["skipped"].get(ep["id"], {"n": 0, "t": 0})
+        p["skipped"][ep["id"]] = {"n": (x["n"] if x["t"] > time.time() - FORGIVE else 0) + strikes, "t": time.time(),
+                                  "unsure": unsure, "show": ep["show"], "title": ep["title"], "why": why}
+
+
+def bullets(head, items):
+    return f"\n{head}\n" + "\n".join("• " + t[:300] for t in items) if items else ""
+
+
+def work_queue():
+    """Episodes picked by hand go before the automatic ones."""
+    for pl in config()["playlists"]:
+        while queue := on(load(), pl["id"])["queue"]:
+            ep, pl = queue[0], playlist(pl["id"])
+            if not pl:
+                break
+            show = next((x for x in pl["shows"] if x["id"] == ep["show"]), None)
+            why, title = "", f"{show['name'] if show else ep['show']}: {ep['title']}"
+            try:
+                link = feeds([show]).get(show["id"]) if show else None
+                try:
+                    found = next((e for e in episodes(show["id"], link, True) if e["id"] == ep["id"]), None) if link else None
+                except (OSError, ET.ParseError, ValueError) as e:
+                    raise Skip(f"its feed could not be read ({type(e).__name__})", 0)
+                if not found:
+                    raise Skip("it is not in the show's feed any more", 0)
+                if place(pl["id"], found, fetch(pl, found), auto=False) == "full":
+                    why = "everything on the card is kept, so there was no room"
+                    note_skip(pl["id"], ep, why)
+            except Cancelled:
+                log("  skipped by hand")
+                with editing("state") as s:
+                    p = on(s, pl["id"])
+                    p["queue"] = [q for q in p["queue"] if q["id"] != ep["id"]]
+                continue
+            except Unsure as e:
+                why = str(e)
+                note_skip(pl["id"], ep, why, unsure=True)
+            except Skip as e:
+                why = str(e)
+                note_skip(pl["id"], ep, why, e.strikes)
+            name = on(load(), pl["id"])["title"]
+            notify(f"⚠️ Not added to {name}: {title} ({why})" if why else
+                   f"🎧 New on {name}: {title}\nPut the card in the player while it's on Wi-Fi so it downloads.")
+
+
+def refresh(pid):
+    """Add the episodes this playlist still wants.
+
+    True when finished, False when some are still missing and it is worth trying again later.
+    """
+    pl, p = playlist(pid), on(load(), pid)
+    links, pool = feeds(pl["shows"]), []
+    for x in pl["shows"]:
+        try:
+            pool += episodes(x["id"], links[x["id"]]) if x["id"] in links else []
+        except (OSError, ValueError, ET.ParseError) as e:
+            log(f"{x['name']}: feed not available ({e})")
+    if not pool:
+        raise RuntimeError("no feed could be read")
+    title = lambda e: f"{e.get('name', e['show'])}: {e['title']}"
+    was = {i: title(p["library"][i]) for i in p["card"]}
+    tried, new, skipped, ended, why, most = set(), [], [], False, "", p["want"] + 6
+    while True:
+        work_queue()
+        pl, p = playlist(pid), on(load(), pid)
+        if not pl or not p["want"] or p["fill"] and len(p["card"]) >= pl["tracks"]:
+            ended = True  # done, or stopped by hand
+            break
+        if len(tried) >= most:
+            break
+        names = {x["id"]: x["name"] for x in pl["shows"]}
+        ep = pick(pl, p, [e for e in pool if e["show"] in names], tried)
+        if not ep:
+            log("No more episodes to choose from.")
+            ended = not tried or bool(new)
+            break
+        tried.add(ep["id"])
+        label = f"{names[ep['show']]}: {ep['title']}"
+        try:
+            how = place(pid, ep, fetch(pl, ep), auto=True)
+        except Cancelled:
+            log("  skipped by hand")
+            continue
+        except Unsure as e:
+            why = str(e)
+            note_skip(pid, ep, why, unsure=True)
+        except Skip as e:
+            why = str(e)
+            note_skip(pid, ep, why, e.strikes)
+        else:
+            if how != "full":
+                new.append(label)
+            if how == "full" or p["fill"] and how == "swapped":
+                ended = True  # everything is kept, or the card is full by length
+                break
+            continue
+        skipped.append(f"{label} ({why})")
+    with editing("state") as s:
+        p = on(s, pid)
+        if ended:
+            p["want"], p["fill"] = 0, False
+        missing = p["want"]
+    if new:
+        notify(f"🎧 New on {p['title']}:\n" + "\n".join("• " + t for t in new) +
+               "\nPut the card in the player while it's on Wi-Fi so they download." +
+               (f"\n⚠️ {missing} still missing. Trying again in 6 hours." if missing else "") +
+               bullets("Off the card:", [t for i, t in was.items() if i not in p["card"]]) +
+               bullets("Skipped:", skipped))
+    elif why and not ended:
+        raise Stop(f"No episode made it onto the card. The last reason was: {why}")
+    return not missing
+
+
+def last_due(pl, now):
+    """Date of the latest scheduled refresh at or before `now`, so a missed one is caught up. "" if there is none."""
+    if pl["day"] == "never":
+        return ""
+    d = now if now.hour >= pl["hour"] else now - dt.timedelta(days=1)
+    if pl["day"] != "daily":
+        d -= dt.timedelta(days=(d.weekday() - DAYS.index(pl["day"])) % 7)
+    return d.date().isoformat()
+
+
+def next_due(pl, now):
+    last = last_due(pl, now)
+    if not last:
+        return ""
+    d = dt.date.fromisoformat(last) + dt.timedelta(days=1 if pl["day"] == "daily" else 7)
+    return f"{d.isoformat()}T{pl['hour']:02}:00"
+
+
+def begin(pl, p, now, fill):
+    """Start a refresh: fill the empty places, or swap the usual number and fill any that are empty."""
+    space = MAX_CARD - sum(p["library"][i]["duration"] for i in p["card"])
+    free = max(pl["tracks"] - len(p["card"]), 0) if space > 45 * 60 else 0
+    p.update(started=True, due=last_due(pl, now) or p["due"], fill=fill, want=free if fill else max(free, pl["swap"]))
+
+
+def tick(pid, now):
+    """Do whatever is due for one playlist. True if there is nothing left to do."""
+    pl, p = playlist(pid), on(load(), pid)
+    if not pl or not pl["shows"]:
+        return True
+    if p["started"] and p["due"] < last_due(pl, now):
+        with editing("state") as s:
+            begin(pl, on(s, pid), now, fill=False)
+    return refresh(pid) if on(load(), pid)["want"] else True
+
+
+def work(now):
+    """One pass over everything. A problem with one playlist doesn't hold up the others."""
+    trouble, done = [], True
+    work_queue()
+    for pl in config()["playlists"]:
+        try:
+            done = tick(pl["id"], now) and done
+        except Exception as e:
+            trouble.append(e)
+    if trouble:
+        raise trouble[0]
+    return done
+
+
+def idle(pause, seen):
+    """Wait, but not if something was asked for since `seen`."""
+    end = time.monotonic() + pause
+    while time.monotonic() < end and load()["kick"] == seen:
+        time.sleep(2)
+
+
+def forever():
+    log("Mixtape is running.")
+    told, errors = "", 0
+    while True:
+        pause, seen = 900, load()["kick"]
+        try:
+            k = keys()
+            if not (k["minuspod_token"] and k["tokens"].get("refresh_token")):
+                if told != "setup":
+                    log("NEEDS YOU: not connected yet. Open the web page to set it up.")
+                told = "setup"
+            else:
+                if not work(dt.datetime.now()):
+                    log("Some episodes are still missing. Trying again in 6 hours.")
+                    pause = 6 * 3600
+                else:
+                    ping()
+                if told not in ("", "setup") or errors >= 4:
+                    notify("✅ Yoto Mixtape is working again.")
+                told, errors = "", 0
+                TROUBLE["problem"] = ""
+        except Stop as e:
+            log(f"NEEDS YOU: {e}")
+            if told != str(e):  # once per problem, not every few hours
+                notify(f"⚠️ Yoto Mixtape needs you: {e}")
+            told, pause = str(e), 6 * 3600 if str(e).startswith("No episode") else 900
+            TROUBLE["problem"] = str(e)
+        except Exception as e:  # keep going; the next pass tries again
+            log(f"error: {type(e).__name__}: {e} {getattr(e, 'detail', '')}")
+            errors += 1
+            pause = min(900 * errors, 6 * 3600)
+            TROUBLE["problem"] = f"The last try failed ({type(e).__name__}: {e}). It will try again by itself."
+            if errors == 4:
+                notify(f"⚠️ Yoto Mixtape keeps failing: {type(e).__name__}: {e}. Its log has the details.")
+        TROUBLE["retry"] = time.time() + pause
+        idle(pause, seen)
+
+
+def serve():
+    import web
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so "docker stop" doesn't have to wait
+    with lock("running", wait=False):  # two copies would use up each other's Yoto sign-in
+        web.start()
+        forever()
+
+
+def run():
+    with editing("state") as s:
+        for pl in config()["playlists"]:
+            if pl["shows"]:
+                begin(pl, on(s, pl["id"]), dt.datetime.now(), fill=False)
+        s["kick"] += 1
+    print("Asked for a refresh. The running copy starts it in a few seconds; its log shows the progress.")
+
+
+def check():
+    s = load()
+    for pl in config()["playlists"]:
+        p, links = on(s, pl["id"]), feeds(pl["shows"])
+        print(f"\n{p['title']}")
+        for x in pl["shows"]:
+            try:
+                print(f"  {x['name']}: {len(episodes(x['id'], links[x['id']]))} usable episodes")
+            except (OSError, KeyError, ValueError, ET.ParseError) as e:
+                print(f"  {x['name']}: FAILED ({type(e).__name__}: {e})")
+        for n, i in enumerate(p["card"], 1):
+            e = p["library"][i]
+            print(f"  {n}. {e.get('name', e['show'])}: {e['title']} ({e['duration'] // 60} min)")
+        if not p["card"]:
+            print("  nothing on it yet")
+    api("GET", "/content/mine")
+    print("\nYoto: connected")
+
+
+def reset_password():
+    with editing("secrets") as k:
+        k["password"] = ""
+    print("The password is gone. Set a new one under Settings.")
+
+
+if __name__ == "__main__":
+    sys.modules["mixtape"] = sys.modules["__main__"]  # web.py must share this module's memory, not load a second copy
+    commands = {"serve": serve, "run": run, "check": check, "reset-password": reset_password}
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "serve"
+    if cmd not in commands:
+        sys.exit("Commands: " + ", ".join(commands))
+    try:
+        commands[cmd]()
+    except Stop as e:
+        sys.exit(f"NEEDS YOU: {e}")
+    except KeyboardInterrupt:
+        pass

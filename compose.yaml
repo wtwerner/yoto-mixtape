@@ -1,0 +1,35 @@
+# Yoto Mixtape and MinusPod, which cuts the ads. Start with: docker compose up -d --build
+# Settings that depend on your machine go in a file named .env next to this one; see .env.example.
+services:
+  mixtape:
+    build: .
+    restart: unless-stopped
+    ports: ["${BIND:-127.0.0.1}:8787:8787"]
+    environment:
+      TZ: ${TZ:-UTC}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      MINUSPOD_URL: http://minuspod:8000
+    volumes: ["mixtape:/data"]
+    read_only: true
+    tmpfs: ["/tmp:size=256m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  minuspod:
+    image: ttlequals0/minuspod:2.105.8-cpu   # pinned: Mixtape relies on its API. Test a newer one before switching.
+    restart: unless-stopped
+    ports: ["${BIND:-127.0.0.1}:8000:8000"]
+    environment:
+      TZ: ${TZ:-UTC}
+      BASE_URL: ${MINUSPOD_BASE_URL:-http://localhost:8000}
+      MINUSPOD_REQUIRE_AUTH: "true"
+      FEED_AUTH_ENABLED: "true"
+      WHISPER_BACKEND: local
+      WHISPER_MODEL: small
+      WHISPER_DEVICE: cpu
+    volumes: ["minuspod:/app/data"]
+    stop_grace_period: 6m   # lets it finish writing an episode
+
+volumes:
+  mixtape:
+  minuspod:
