@@ -64,11 +64,13 @@ label.check span { display: grid; gap: .15rem; }
 .display { background: var(--display); color: var(--on-display); border-radius: 1.25rem; padding: 1.5rem; }
 .display h1 { font: 600 clamp(2rem, 7cqi, 3.25rem)/1 "Pixelify Sans", ui-monospace, monospace; overflow-wrap: anywhere; }
 .display p { color: var(--dim-display); margin-top: .6rem; max-width: 60ch; }
-.tape { list-style: none; display: flex; gap: 3px; margin: 1.25rem 0 0; padding: 0; height: 4rem; }
-.tape li { flex: 1 1 0; min-width: 0; background: var(--slot); border-radius: 3px; display: grid; place-items: center; overflow: hidden; }
+.tape { list-style: none; display: flex; gap: 3px; margin: 1.25rem 0 0; padding: 0; height: 5rem; }
+.tape li { flex: 1 1 0; min-width: 0; background: var(--slot); border-radius: 3px; display: grid; place-content: center; justify-items: center; gap: .3rem; overflow: hidden; }
 .tape li:first-child { border-radius: .6rem 3px 3px .6rem; }
 .tape li:last-child { border-radius: 3px .6rem .6rem 3px; }
 .tape img { width: 32px; height: 32px; }
+.tape span { font-size: .875rem; font-weight: 700; line-height: 1.35; font-variant-numeric: tabular-nums; background: var(--display); color: var(--on-display);
+  min-width: 1.25rem; padding: 0 .25rem; border-radius: 3px; text-align: center; }
 .tape .kept { box-shadow: inset 0 -6px var(--on-display); }
 .legend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; }
 .display .legend { max-width: none; }
@@ -89,6 +91,8 @@ label.check span { display: grid; gap: .15rem; }
   padding: .75rem 0; border-top: 1px solid var(--line); }
 .rows > li:first-child { border-top: 0; }
 .rows > li.plain { grid-template-columns: minmax(0, 1fr) auto; }
+.rows.numbered > li { grid-template-columns: 2rem 2rem minmax(0, 1fr) auto; }
+.num { font-size: 1.5rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; text-align: center; }
 .rows .title { font-weight: 550; overflow-wrap: anywhere; }
 .rows img { width: 32px; height: 32px; }
 .rows img.art { image-rendering: auto; border-radius: .3rem; }
@@ -127,7 +131,7 @@ dialog .stack { display: grid; gap: .5rem; margin-top: 1.25rem; }
 
 @container (max-width: 38rem) {
   .display { padding: 1.1rem; border-radius: 1rem; }
-  .tape { height: 3.25rem; gap: 2px; }
+  .tape { height: 3.75rem; gap: 2px; }
   .tape img { width: 16px; height: 16px; }
   .rows > li:not(.plain) > .actions { grid-column: 2 / -1; margin-left: -.6rem; }
   .rows > li:not(.plain) > .actions button:not(.quiet):first-child { margin-left: .6rem; }

@@ -98,10 +98,10 @@ function cardView(c) {
       h("h1", {}, c.title),
       h("p", {}, list.length ? schedule(c) : "Nothing on it yet."),
       list.length > 0 && h("ol", { class: "tape", "aria-hidden": "true" },
-        list.map((e) => {
+        list.map((e, n) => {
           const x = showOf(c, e.show);
-          return h("li", { class: e.keep ? "kept" : "", title: `${e.name}: ${e.title}`,
-            style: { "flex-grow": e.duration, background: x ? x.color : "#888888" } }, icon(x));
+          return h("li", { class: e.keep ? "kept" : "", title: `${n + 1}. ${e.name}: ${e.title}`,
+            style: { "flex-grow": e.duration, background: x ? x.color : "#888888" } }, icon(x), h("span", {}, n + 1));
         }),
         total < s.max_card && h("li", { style: { "flex-grow": s.max_card - total } })),
       list.length > 0 && h("p", { class: "legend small" },
@@ -119,7 +119,8 @@ function cardView(c) {
     nextUp(c),
     list.length > 0 && h("section", { class: "sheet" },
       h("h2", {}, "On the card"),
-      h("ol", { class: "rows" }, list.map((e, n) => track(c, e, n, list)))),
+      h("p", { class: "soft" }, "Episodes play in this order."),
+      h("ol", { class: "rows numbered" }, list.map((e, n) => track(c, e, n, list)))),
     c.skipped.length > 0 && h("details", { class: "sheet", open: ui.skippedOpen, ontoggle: (e) => { ui.skippedOpen = e.currentTarget.open; } },
       h("summary", {}, `Left out lately (${c.skipped.length})`),
       h("p", { class: "soft" }, "If a possible ad was left in, open ",
@@ -238,7 +239,7 @@ function track(c, e, n, list) {
     draw();
   };
   const next = c.day === "daily" ? "next" : c.day === "never" ? "" : DAY[c.day];
-  return h("li", {}, icon(showOf(c, e.show)),
+  return h("li", {}, h("span", { class: "num" }, n + 1), icon(showOf(c, e.show)),
     h("div", {}, h("div", { class: "title" }, e.title),
       h("div", { class: "soft small" }, `${e.name}, ${long(e.duration)} `, e.leaving && c.next_at &&
         h("span", { class: "tag" }, `Leaves ${next}`))),
