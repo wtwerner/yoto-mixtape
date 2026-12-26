@@ -57,6 +57,10 @@ class Cancelled(Exception):
     """Someone pressed Skip."""
 
 
+class Later(Exception):
+    """Something was asked for while an episode was cleaned ahead of time, so that goes first."""
+
+
 class Stop(Exception):
     """Needs a person to fix something."""
 
@@ -449,8 +453,15 @@ def inspect(ep):
 
 
 def nap(seconds_):
-    if cancel.wait(POLL or seconds_):
-        raise Cancelled()
+    """Wait for MinusPod. It carries on by itself, so work done ahead of time can be left and picked up again."""
+    end = time.monotonic() + (POLL or seconds_)
+    while (left := end - time.monotonic()) > 0:
+        if cancel.wait(min(left, 2)):
+            raise Cancelled()
+        if NOW.get("ahead"):
+            s = load()
+            if any(on(s, pl["id"])["queue"] or on(s, pl["id"])["want"] for pl in config()["playlists"]):
+                raise Later()
 
 
 def download(ep, path):
@@ -903,6 +914,9 @@ def prepare():
         why = None
         try:
             fetch(pl, look_up(pl, q), ahead=True)
+        except Later:
+            log("  set aside for something asked for now")
+            return True
         except Cancelled:
             log("  skipped by hand")
         except (Unsure, Skip) as e:

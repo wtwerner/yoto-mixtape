@@ -250,7 +250,7 @@ class ByHand(Case):
 class NextUp(Case):
     def setUp(self):
         super().setUp()
-        self.edit(lambda p: p.update(blocked={"A|A20": "x"}))  # so the first fill can't pick it
+        self.edit(lambda p: p.update(blocked={"A|A20": "x", "B|B20": "x"}))  # so the first fill can't pick them
 
     def work(self, times=1, when=at(2026, 12, 26, 13)):
         for _ in range(times): m.work(when)
@@ -341,6 +341,30 @@ class NextUp(Case):
         m.tick("main", at(2027, 1, 2, 2))
         self.assertFalse("A|A20" in self.p()["card"] or self.W.ads_served)
         self.assertEqual(len(self.titles()), 8)
+
+    def test_a_swap_does_not_wait_for_next_up(self):
+        self.fill()
+        self.hand("A|A20", "B|B20")
+        self.edit(lambda p: p["next"][1].update(ready=True))
+        out = self.p()["card"][3]
+        for ask in (lambda: web.episode_add({"card": "main", "id": "B|B20", "show": "B", "title": "x", "out": out}),
+                    lambda: web.card_fill({"card": "main", "how": "swap"})):
+            self.W.mode = {"A20": "busy"}  # MinusPod is still at it
+            self.edit(lambda p: p["next"][0].pop("ready", None))
+            t = threading.Thread(target=self.work)
+            t.start()
+            end = time.monotonic() + 10
+            while m.NOW.get("id") != "A|A20" and time.monotonic() < end: time.sleep(0.002)
+            self.assertEqual((m.NOW.get("id"), m.NOW.get("ahead")), ("A|A20", True))
+            ask()
+            t.join(10)
+            self.assertFalse(t.is_alive())
+            self.assertIn("A|A20", self.next())  # still planned, and not held against it
+            self.assertEqual((self.p()["misses"], self.p()["skipped"]), (0, {}))
+            self.W.mode = {}
+            self.work()
+        self.assertIn("B|B20", self.p()["card"])
+        self.assertNotIn(out, self.p()["card"])
 
     def test_gives_up_after_a_few_failures(self):
         self.fill()

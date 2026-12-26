@@ -132,6 +132,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.out(302, Location="/original-with-ads")
             if m == "gone":
                 return self.out(410)
+            if m == "busy":
+                return self.out(503, b"processing", Retry_After="30")
             if W.hits[ep] < 3:
                 return self.out(503, b"processing", Retry_After="30")
             return self.out(200, (p * 4000).encode())

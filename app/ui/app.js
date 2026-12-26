@@ -164,16 +164,17 @@ function working(c) {
   const rest = c.queue.filter((q) => q.id !== now.id);
   if (!rest.length && !now.id) return null;
   const mine = now.playlist === c.id;
+  const clean = [...c.queue, ...c.next].some((q) => q.id === now.id && q.ready);
   const minutes = now.id ? Math.floor((Date.now() / 1000 - now.since) / 60) : 0;
   return h("section", { class: "sheet" },
-    h("h2", {}, now.id ? (now.stage === "cleaning" ? "Cutting the ads" : "Sending to Yoto") : "Waiting"),
+    h("h2", {}, now.id ? (now.stage !== "cleaning" ? "Sending to Yoto" : clean ? "Checking it once more" : "Cutting the ads") : "Waiting"),
     h("ul", { class: "rows" },
       now.id && h("li", {}, icon(mine ? showOf(c, now.show) : null),
         h("div", {}, h("div", { class: "title" }, now.title),
           h("div", { class: "soft small" }, (mine ? "" : "For another card. ") + (now.ahead ? "Ahead of time, for Next up. " : "") + (minutes < 1 ? "Just started" : `${long(minutes * 60)} so far`))),
         h("div", { class: "actions" }, h("button", { "data-k": "skip", onclick: (e) => act(e.currentTarget, "episode_skip", { id: now.id }, "Skipping it") }, "Skip"))),
       rest.map((q) => h("li", {}, icon(showOf(c, q.show)),
-        h("div", {}, h("div", { class: "title" }, q.title), h("div", { class: "soft small" }, "Waiting its turn")),
+        h("div", {}, h("div", { class: "title" }, q.title), h("div", { class: "soft small" }, q.ready ? "Ads already cut. Goes on in a moment." : "Waiting its turn")),
         h("div", { class: "actions" }, h("button", { "data-k": "unq" + q.id,
           onclick: (e) => act(e.currentTarget, "episode_unqueue", { card: c.id, id: q.id }, "Taken back") }, "Take back"))))));
 }
