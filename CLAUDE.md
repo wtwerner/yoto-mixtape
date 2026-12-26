@@ -12,12 +12,15 @@ Podcast RSS -> MinusPod (transcribes, cuts ads) -> `app/mixtape.py` (picks, chec
 - Never hold a lock while MinusPod works (it can take hours). Change files only through `editing()`, in short steps, and re-read the state after anything slow. Locks are not re-entrant; take `state` before `secrets`.
 - If Yoto can't be reached, an edit from the page changes nothing: `change()` publishes before the state is saved.
 - "Next up" (`next` in the state) is what the next scheduled refresh uses first. `plan()` fills it, `prepare()` has MinusPod clean it early, one episode per pass so anything asked for goes first. Being cleaned early proves nothing: every episode is downloaded and inspected again before it goes on. Neither step may hold up a refresh or raise an alarm when MinusPod is away.
+- The shows take turns (`pick()`); a new release only breaks a tie, or a daily show takes over the card.
+- `tracks: 0` means as many as fit. A swap then notes who makes room (`off`), and adds what fits in the time they free until less than `GAP` is left. Episodes only leave when their room is needed.
+- Time left comes from past runs and MinusPod's stage (`estimate()`), never from its own percentage. `watch()` is only for show: it may not raise or hold anything up. The page updates it in place (`live()`), without a redraw.
 - Nothing is automatic until someone fills the card the first time.
 - Auto-process stays off in MinusPod, so only picked episodes cost anything.
 - Secrets go into the page but never come out, and that includes feed links, which contain a key. A saved token is never sent to a new address.
 - The page shows feed text as text, never HTML. Keep the CSP, the `X-Mixtape` header check and the host check.
 - Standard library and plain JavaScript only: no dependencies, no build step.
-- MinusPod's image is pinned. Before bumping it, check the fields used in `feeds()` and `inspect()`.
+- MinusPod's image is pinned. Before bumping it, check the fields used in `feeds()`, `inspect()` and `watch()`, and the times in `STAGES`.
 - Nothing personal in the repo: no names, addresses, hosts or server scripts. Those go in `private/` and `CLAUDE.local.md`, which git ignores.
 
 ## Never read, print or commit

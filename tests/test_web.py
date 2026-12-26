@@ -158,7 +158,7 @@ class Cards(Web):
     def test_settings_of_a_card(self):
         self.fill()
         ok = dict(card="main", title="Podcast Mixtape", tracks=8, swap=4, day="sat", hour=1, new_days=21)
-        for bad in ({"tracks": 0}, {"tracks": "8"}, {"tracks": True}, {"swap": 9}, {"day": "someday"}, {"hour": 24}, {"title": " "}, {"card": "x"}):
+        for bad in ({"tracks": -1}, {"tracks": "8"}, {"tracks": True}, {"swap": 9}, {"day": "someday"}, {"hour": 24}, {"title": " "}, {"card": "x"}):
             self.do("card_save", 400, **{**ok, **bad})
         self.do("card_save", **{**ok, "title": "Car Trips"})
         self.assertEqual(self.card()["title"], "Car Trips")
@@ -175,6 +175,11 @@ class Cards(Web):
         self.do("card_save", **{**ok, "title": "Renamed in the app", "tracks": 10, "day": yesterday, "hour": 0})
         self.assertTrue(m.tick("main", at.now()))
         self.assertEqual(len(self.titles()), 10)
+        # As many as fit: the rest of the card is filled too.
+        self.do("card_save", **{**ok, "title": "Renamed in the app", "tracks": 0, "swap": 9, "day": yesterday, "hour": 0})
+        self.assertEqual((self.on()["free"], self.on()["want"]), (1, 2))
+        self.assertTrue(m.tick("main", at.now()))
+        self.assertEqual((len(self.titles()), self.on()["want"], self.on()["free"]), (11, 0, 0))
 
     def test_fill_and_swap_buttons(self):
         m.write("state.json", {})

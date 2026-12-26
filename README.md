@@ -56,8 +56,9 @@ Mixtape needs Python 3.10 or later on macOS or Linux, and nothing else:
 
 ## How it picks
 
-- New releases first, then episodes that haven't been on the card, balanced across the shows. An "encore" counts as the episode it repeats. Trailers and episodes under 4 or over 60 minutes are left alone.
-- The next change is picked ahead of time and listed under "Next up", with its ads already cut. Your own picks go first. Remove one and another is picked; if a new release comes out before the change, it takes the place of an older pick.
+- The shows take turns: the one with the fewest episodes on the card goes next, so a daily show can't take over. Within a show, new releases go first, then episodes that haven't been on the card. An "encore" counts as the episode it repeats. Trailers and episodes under 4 or over 60 minutes are left alone.
+- The card is filled as far as Yoto's 5 hours allow, unless you set a number of episodes. At each change the ones on longest come off, and the time they free is filled again.
+- The next change is picked ahead of time and listed under "Next up", with its ads already cut. Your own picks go first. Remove one and another is picked; if a show has a new release before the change, it takes the place of that show's older pick.
 - The episodes that have been on longest come off first. Kept ones stay.
 - An episode MinusPod isn't sure about is replaced by another and listed under "Left out lately" with the reason. Review it in MinusPod, then press Try again.
 - Each episode keeps its own identity when the list changes, so the player should resume where it stopped.

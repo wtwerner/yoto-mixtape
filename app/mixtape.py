@@ -12,7 +12,7 @@ You manage it in the browser (web.py). Python standard library only.
   mixtape.py reset-password   remove the web page's password
 """
 import base64, collections, contextlib, datetime as dt, email.utils, fcntl, hashlib, http.client, json, os, random, re
-import secrets, signal, struct, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zlib
+import secrets, signal, statistics, struct, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 import xml.etree.ElementTree as ET
 
 env = os.environ.get
@@ -23,10 +23,11 @@ SEARCH = env("PODCAST_SEARCH", "https://itunes.apple.com/search")
 MINUSPOD = env("MINUSPOD_URL", "http://minuspod:8000").rstrip("/")  # only until one is saved in Settings
 REDIRECT = "http://127.0.0.1:8787/callback"   # the address registered with Yoto
 POLL = float(env("POLL_SECONDS", "0"))        # 0 = do what MinusPod asks
-MAX_CARD = int(4.8 * 3600)                    # Yoto allows 5 h per card
+MAX_CARD = int(4.95 * 3600)                   # Yoto allows 5 h per card
 MAX_CARD_BYTES = 480_000_000                  # and 500 MB
 MAX_TRACK, MIN_TRACK = 60 * 60, 4 * 60
 MAX_BYTES = 100_000_000
+GAP, USUAL = 10 * 60, 25 * 60                # less room than this counts as full; a guess when a length is unknown
 MAX_FEED = 40_000_000
 FORGIVE = 14 * 86400                          # a failed episode gets another chance after this
 REPLAN = 6 * 3600                             # how often to look for new releases to put in "Next up"
@@ -127,7 +128,8 @@ def editing(name):
 
 
 def new_playlist(pid):
-    return {"id": pid, "tracks": 8, "swap": 4, "day": "sat", "hour": 1, "new_days": 21, "shows": []}
+    # tracks: how many episodes, or 0 for as many as fit
+    return {"id": pid, "tracks": 0, "swap": 4, "day": "sat", "hour": 1, "new_days": 21, "shows": []}
 
 
 def config():
@@ -155,7 +157,8 @@ def on(s, pid):
                  "planned": 0, "misses": 0,  # when "next" was last worked out, and how many in it failed since
                  "started": False,           # nothing is automatic until someone starts it
                  "due": "", "want": 0,       # the last refresh begun, and episodes it still has to add
-                 "fill": False}.items():     # filling empty places, rather than swapping
+                 "fill": False,              # filling empty places, rather than swapping
+                 "off": []}.items():         # with no set number of episodes: those that make room in this swap
         p.setdefault(k, v)
     return p
 
@@ -419,18 +422,21 @@ def choices(pl, p, pool, tried):
 
 
 def pick(pl, p, pool, tried, on_card=None):
-    """New releases first, then the back catalogue of whichever show is least on the card."""
+    """An episode of the show that is least on the card: its new release, or else one from its back catalogue.
+
+    A new release only decides between equals, or a show that has one every day would take over.
+    """
     new, unused, free = choices(pl, p, pool, tried)
-    if new:
-        return max(new, key=lambda e: e["pub"])
     if not free:
         return None
     if on_card is None:
         on_card = [p["library"][i]["show"] for i in p["card"]]
     recent = on_card[0] if on_card else ""
     group = unused or free
-    names = {e["show"] for e in group}
-    show = min(names, key=lambda n: (on_card.count(n), n == recent, random.random()))
+    names, fresh = {e["show"] for e in group}, {e["show"] for e in new}
+    show = min(names, key=lambda n: (on_card.count(n), n not in fresh, n == recent, random.random()))
+    if show in fresh:
+        return max((e for e in new if e["show"] == show), key=lambda e: e["pub"])
     group = [e for e in group if e["show"] == show]
     return random.choice(group) if unused else min(group, key=lambda e: p["used"].get(e["id"], {"t": 0})["t"])
 
@@ -452,10 +458,64 @@ def inspect(ep):
         raise Unsure("MinusPod could not check all of it for ads")
 
 
-def nap(seconds_):
+# MinusPod's stages: what the page calls them, and where each starts and ends as a share of the whole run.
+# Measured on 2.105.8, where they barely vary. Its own percentage says 85 when the second listen starts, half way.
+STAGES = [("pass1:transcribing", "listen", .01, .45), ("pass1:processing", "cut", .52, .55), ("pass1:", "find", .45, .52),
+          ("pass2:transcribing", "check", .55, .97), ("pass2:", "check", .97, .99), ("recut:", "check", .97, .99),
+          ("", "listen", 0, .01)]
+
+
+def estimate(job, guess):
+    """(step, seconds left, seconds in all) for a running MinusPod job. `guess`: how long it should take, or 0.
+
+    The guess counts most at the start, and the real pace more and more as the work gets on.
+    """
+    stage, took, d = job.get("stage") or "", job.get("elapsed") or 0, job.get("stageDetail") or {}
+    step, low, high = next(x[1:] for x in STAGES if stage.startswith(x[0]))
+    if stage.endswith(":transcribing") and d.get("total"):
+        low = high = low + (high - low) * min(d.get("processed", 0) / d["total"], 1)
+    done = min(max(took / guess, low), high) if guess else low
+    if not guess and done < .05:
+        return step, None, None  # too early to tell
+    total = guess * (1 - done) + took if guess else took / done
+    return step, total * (1 - done), total
+
+
+def watch(ep, w):
+    """Tell the page how far MinusPod is. `w` is this episode's notebook. Only for show, so it may never get in the way."""
+    if time.monotonic() - w.get("at", -99) < 5:
+        return
+    w["at"] = time.monotonic()
+    out = {"step": "", "finish": None, "total": None, "behind": ""}
+    try:
+        ask = lambda path: minuspod("GET", path, timeout=4, tries=1)
+        if "rate" not in w:
+            past = [x["processingDurationSeconds"] / x["downloadedDuration"] for x in ask("/history?status=completed&limit=20")
+                    .get("history", []) if x.get("processingDurationSeconds") and x.get("downloadedDuration")]
+            w["rate"] = statistics.median(past) if past else 0
+        s, i = ask("/status"), ep["url"].split("?")[0].rsplit("/", 1)[-1]
+        jobs, mine = s.get("jobs") or [], lambda x: re.fullmatch(re.escape(x["episodeId"]) + r"(-v\d+)?\.mp3", i)
+        guess = w["rate"] * ep["length"]
+        if job := next(filter(mine, jobs), None):
+            w["seen"] = True
+            out["step"], left, out["total"] = estimate(job, guess)
+            out["finish"] = left and time.time() + left
+        elif w.get("seen") and not any(map(mine, s.get("queuedEpisodes") or [])):
+            out.update(step="check", finish=time.time(), total=1)  # finished: the next look finds the file
+        elif s.get("processingPaused") or (s.get("hold") or {}).get("queuePaused"):
+            out["step"] = "paused"
+        elif jobs:
+            out.update(step="wait", behind=str(jobs[0].get("title") or ""), total=guess or None)
+    except Exception:
+        pass  # the page then says how long it has been, as it does for a MinusPod without this
+    NOW.update(out)
+
+
+def nap(seconds_, ep, w):
     """Wait for MinusPod. It carries on by itself, so work done ahead of time can be left and picked up again."""
     end = time.monotonic() + (POLL or seconds_)
     while (left := end - time.monotonic()) > 0:
+        watch(ep, w)
         if cancel.wait(min(left, 2)):
             raise Cancelled()
         if NOW.get("ahead"):
@@ -469,7 +529,7 @@ def download(ep, path):
 
     A redirect means MinusPod is handing over the original, ads included, so it is refused.
     """
-    deadline, said = time.time() + config()["max_wait"] * 60, False
+    deadline, said, w = time.time() + config()["max_wait"] * 60, False, {}
     while True:
         pause = 60
         try:
@@ -507,7 +567,7 @@ def download(ep, path):
         if not said:
             log("  waiting for MinusPod to clean it")
             said = True
-        nap(pause)
+        nap(pause, ep, w)
 
 
 # -------------------------------------------------------------------- yoto
@@ -717,26 +777,58 @@ def leaving(p, new=None):
                   key=lambda i: (p["library"][i].get("added", 0), -where[i]))
 
 
+def room(p, without=()):
+    """Seconds free on the card, or free once those in `without` are off."""
+    return MAX_CARD - sum(p["library"][i]["duration"] for i in p["card"] if i not in without or i in p["keep"])
+
+
+def size(e):
+    return e.get("length") or USUAL
+
+
+def usual(p):
+    return max(sum(p["library"][i]["duration"] for i in p["card"]) / len(p["card"]), 60) if p["card"] else USUAL
+
+
+def slots(p, space):
+    """About how many episodes fit in that many seconds. At least one while a short one still might."""
+    return max(round(space / usual(p)), 1) if space >= GAP else 0
+
+
 def places(pl, p):
     """Empty places on the card. None if it is nearly full by length."""
-    space = MAX_CARD - sum(p["library"][i]["duration"] for i in p["card"])
+    space = room(p)
+    if not pl["tracks"]:
+        return max(int(space / usual(p)), 0)
     return max(pl["tracks"] - len(p["card"]), 0) if space > 45 * 60 else 0
 
 
 def going(pl, p):
-    """What the next scheduled refresh takes off: one for each swap that has no empty place to use."""
-    return leaving(p)[:max(pl["swap"] - places(pl, p), 0)] if pl["day"] != "never" else []
+    """What the next scheduled refresh takes off: one for each swap that has no empty place to use.
+
+    With no set number of episodes it is the usual number, and what they leave free is filled again.
+    """
+    return leaving(p)[:max(pl["swap"] - (places(pl, p) if pl["tracks"] else 0), 0)] if pl["day"] != "never" else []
 
 
 def coming(pl, p):
     """How many episodes the next scheduled refresh puts on."""
-    return places(pl, p) + len(going(pl, p)) if p["started"] and pl["day"] != "never" else 0
+    if not p["started"] or pl["day"] == "never":
+        return 0
+    if pl["tracks"]:
+        return places(pl, p) + len(going(pl, p))
+    space = room(p, going(pl, p))
+    for n, q in enumerate(p["next"]):
+        if size(q) > space:
+            return n
+        space -= size(q)
+    return len(p["next"]) + slots(p, space)
 
 
 def trim(pl, p, new):
     """Drop the oldest until it fits. False if only the new one could go, so it did."""
     lib = p["library"]
-    while (len(p["card"]) > pl["tracks"] or sum(lib[i]["duration"] for i in p["card"]) > MAX_CARD
+    while (len(p["card"]) > (pl["tracks"] or 100) or sum(lib[i]["duration"] for i in p["card"]) > MAX_CARD
            or sum(lib[i]["size"] for i in p["card"]) > MAX_CARD_BYTES):
         old = leaving(p, new)
         if not old:
@@ -775,7 +867,7 @@ def place(pid, ep, info, auto):
         p["skipped"].pop(ep["id"], None)
         p["next"], p["planned"] = [q for q in p["next"] if q["id"] != ep["id"]], 0
         if auto:
-            p["want"] = max(p["want"] - 1, 0)
+            p["want"] = max(p["want"] - 1, 0) if pl["tracks"] else slots(p, room(p, p["off"]))
         publish(s, pl)
         log("  on the card")
         return "added" if len(p["card"]) > before else "swapped"
@@ -860,7 +952,7 @@ def work_queue():
 def plan(pid):
     """Work out "Next up": what the next scheduled refresh puts on, so it can be seen, changed and cleaned before then.
 
-    Episodes picked by hand stay. Of the others, one gives way when a new release comes out.
+    Episodes picked by hand stay. The others are spread over the shows.
     """
     s = load()
     pl, p, kicked = playlist(pid), on(s, pid), s["kick"]
@@ -876,26 +968,36 @@ def plan(pid):
         cutoff = time.time() - pl["new_days"] * 86400
         is_new = lambda q: found.get(q["id"], {"pub": 0})["pub"] > cutoff
         hand = [q for q in p["next"] if q.get("hand")]
-        rest = [q for q in p["next"] if not q.get("hand") and q["show"] in names and q["id"] not in p["blocked"]
-                and (q["id"] in found or q["show"] not in seen)]
-        room = max(count - len(hand), 0)
-        rest = sorted(rest, key=lambda q: not is_new(q))[:room]
+        for q in p["next"]:
+            if q["id"] in found:
+                q["length"] = found[q["id"]]["length"]
+        old = [q for q in p["next"] if not q.get("hand") and q["show"] in names and q["id"] not in p["blocked"]
+               and (q["id"] in found or q["show"] not in seen)]
         pool = [e for e in found.values() if not e["note"] and e["show"] in names]
-        stay = [p["library"][i]["show"] for i in p["card"] if i not in going(pl, p)]
-        while room:
+        off, rest = going(pl, p), []
+        stay, space = [p["library"][i]["show"] for i in p["card"] if i not in off], room(p, off)
+        left = lambda: space - sum(map(size, hand + rest))
+        more = lambda: len(hand + rest) < count if pl["tracks"] else count and left() >= GAP
+        fits = lambda e: pl["tracks"] or size(e) <= left()
+        shows = lambda: [q["show"] for q in reversed(hand + rest)] + stay
+
+        def another():
             p["next"] = hand + rest
             same = {found[q["id"]]["same"] for q in p["next"] if q["id"] in found}
-            free = [e for e in pool if e["same"] not in same]
-            if len(rest) == room:  # full, so only a new release gets in, instead of an older episode
-                if is_new(rest[-1]) or not choices(pl, p, free, set())[0]:
-                    break
-                rest.pop()
-            ep = pick(pl, p, free, set(), [q["show"] for q in reversed(hand + rest)] + stay)
-            if not ep:
-                break
-            rest.append({k: ep[k] for k in ("id", "show", "title")})
-            rest.sort(key=lambda q: not is_new(q))
-        p["next"] = hand + rest
+            ep = pick(pl, p, [e for e in pool if e["same"] not in same and fits(e)], set(), shows())
+            return ep and {k: ep[k] for k in ("id", "show", "title", "length")}
+
+        for q in sorted(old, key=lambda q: not is_new(q)):
+            if more() and fits(q):
+                rest.append(q)
+        for n in reversed(range(len(rest))):  # one gives way to a new release, or to a show that is less on the card
+            q = rest.pop(n)
+            ep, on_it = another(), shows()
+            better = ep and (on_it.count(ep["show"]) < on_it.count(q["show"]) or is_new(ep) and not is_new(q))
+            rest.insert(n, ep if better else q)
+        while more() and (ep := another()):
+            rest.append(ep)
+        p["next"] = hand + sorted(rest, key=lambda q: not is_new(q))
         p["passed"] = {i: t for i, t in p["passed"].items() if t > time.time() - FORGIVE}
         if s["kick"] == kicked and (found or not count):  # otherwise something changed meanwhile: look again
             p["planned"] = time.time()
@@ -950,11 +1052,11 @@ def refresh(pid):
         raise RuntimeError("no feed could be read")
     title = lambda e: f"{e.get('name', e['show'])}: {e['title']}"
     was = {i: title(p["library"][i]) for i in p["card"]}
-    tried, new, skipped, ended, why, most = set(), [], [], False, "", p["want"] + 6
+    tried, new, skipped, ended, why, most = set(), [], [], False, "", p["want"] * (1 if pl["tracks"] else 2) + 6
     while True:
         work_queue()
         pl, p = playlist(pid), on(load(), pid)
-        if not pl or not p["want"] or p["fill"] and len(p["card"]) >= pl["tracks"]:
+        if not pl or not p["want"] or p["fill"] and pl["tracks"] and len(p["card"]) >= pl["tracks"]:
             ended = True  # done, or stopped by hand
             break
         if len(tried) >= most:
@@ -963,11 +1065,14 @@ def refresh(pid):
         for q in p["next"]:
             if q["id"] not in found and q["show"] in seen:
                 note_skip(pid, q, GONE)
-        ep = next((found[q["id"]] for q in p["next"] if q["id"] in found and q["id"] not in tried and q["show"] in names),
-                  None) or pick(pl, p, [e for e in found.values() if not e["note"] and e["show"] in names], tried)
+        space = room(p, p["off"])
+        fit = [e for e in found.values() if e["show"] in names and (pl["tracks"] or size(e) <= space)]
+        ep = next((e for q in p["next"] for e in fit if e["id"] == q["id"] and e["id"] not in tried),
+                  None) or pick(pl, p, [e for e in fit if not e["note"]], tried,
+                                [p["library"][i]["show"] for i in p["card"] if i not in p["off"]])
         if not ep:
-            log("No more episodes to choose from.")
-            ended = not tried or bool(new)
+            log("No more episodes to choose from." if pl["tracks"] else "Nothing more fits on the card.")
+            ended = not tried or bool(new) or not pl["tracks"] and bool(p["card"])
             break
         tried.add(ep["id"])
         label = f"{names[ep['show']]}: {ep['title']}"
@@ -993,7 +1098,7 @@ def refresh(pid):
     with editing("state") as s:
         p = on(s, pid)
         if ended:
-            p["want"], p["fill"] = 0, False
+            p["want"], p["fill"], p["off"] = 0, False, []
         missing = p["want"]
     if new:
         notify(f"🎧 New on {p['title']}:\n" + "\n".join("• " + t for t in new) +
@@ -1026,8 +1131,12 @@ def next_due(pl, now):
 
 def begin(pl, p, now, fill):
     """Start a refresh: fill the empty places, or swap the usual number and fill any that are empty."""
-    free = places(pl, p)
-    p.update(started=True, misses=0, due=last_due(pl, now) or p["due"], fill=fill, want=free if fill else max(free, pl["swap"]))
+    free, off = places(pl, p), []
+    if not pl["tracks"]:
+        off = [] if fill else leaving(p)[:pl["swap"]]
+        free = slots(p, room(p, off))
+    p.update(started=True, misses=0, due=last_due(pl, now) or p["due"], fill=fill, off=off,
+             want=free if fill or not pl["tracks"] else max(free, pl["swap"]))
 
 
 def tick(pid, now):

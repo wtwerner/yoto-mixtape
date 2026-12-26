@@ -144,8 +144,8 @@ class NoAds(Case):
         self.assertEqual({i for i, x in self.p()["skipped"].items() if x["unsure"]}, {"A|A0", "B|B0", "C|C0"})
         self.W.detail = {}  # reviewed; a week later it is picked up
         self.edit(lambda p: [x.update(t=time.time() - 7 * 86400) for x in p["skipped"].values() if x["unsure"]])
-        self.swap(3)
-        self.assertEqual({x[0] for x in self.titles()[:3]}, set("ABC"))
+        self.swap(8)
+        self.assertLessEqual({"A: A ep0", "B: B ep0", "C: C ep0"}, set(self.titles()))
 
     def test_picking_by_hand_does_not_let_ads_through(self):
         self.edit(lambda p: p.update(want=0, queue=[{"id": f"{n}|{n}0", "show": n, "title": n} for n in "ABCD"]))
@@ -317,10 +317,22 @@ class NextUp(Case):
         self.assertEqual(self.next(), plan)  # looked at only now and then
         self.edit(lambda p: p.update(planned=time.time() - m.REPLAN - 1))
         self.work()
-        self.assertEqual(self.next(), ["A|A0"] + plan[:3])
+        better = ["A|A0"] + [i for i in plan if i[0] != "A"]  # its own show's older one gives way
+        self.assertEqual(self.next(), better)
         self.edit(lambda p: p.update(planned=0))
         self.work()
-        self.assertEqual(self.next(), ["A|A0"] + plan[:3])
+        self.assertEqual(self.next(), better)
+
+    def test_a_daily_show_does_not_take_over(self):
+        self.W.daily = "A"
+        t = self.fill()
+        self.assertEqual(collections.Counter(x[0] for x in t), dict.fromkeys("ABCD", 2))
+        self.work()
+        self.assertEqual({i[0] for i in self.next()}, set("ABCD"))
+        plan = [{"id": f"A|A{k}", "show": "A", "title": "x", "ready": True} for k in range(9) if f"A|A{k}" not in self.p()["card"]]
+        self.edit(lambda p: p.update(planned=0, next=plan[:4]))  # left by a version that took every new release
+        self.work()
+        self.assertEqual({i[0] for i in self.next()}, set("ABCD"))
 
     def test_possible_ads_are_found_early_and_replaced(self):
         self.fill()
@@ -392,6 +404,124 @@ class NextUp(Case):
         m.tick("main", at(2027, 1, 2, 2))
         self.assertIn("not in the show's feed", self.p()["skipped"]["A|nope"]["why"])
         self.assertEqual((len(self.titles()), self.next()), (8, []))
+
+
+class AsManyAsFit(Case):
+    def setUp(self):
+        super().setUp()
+        self.conf(tracks=0)
+        self.start()
+
+    def seconds(self): return sum(self.p()["library"][i]["duration"] for i in self.p()["card"])
+    def work(self): m.work(at(2026, 12, 26, 13))
+
+    def test_the_card_is_filled_by_length(self):
+        self.W.dur = 1200  # shorter than the feed says, because the ads are gone
+        t = self.fill()
+        self.assertEqual((len(t), self.p()["want"]), (14, 0))
+        self.assertGreater(self.seconds() + 1500, m.MAX_CARD)
+        self.assertLessEqual(max(collections.Counter(x[0] for x in t).values()), 4)
+        hits = len(self.W.hits)
+        self.start()
+        self.assertTrue(m.tick("main", at(2026, 12, 26, 12)))  # nothing more fits, and that is fine
+        self.assertEqual((self.titles(), len(self.W.hits), self.p()["want"]), (t, hits, 0))
+
+    def test_a_swap_takes_off_the_oldest_and_fills_what_they_leave(self):
+        first = self.fill()
+        self.assertEqual(len(first), 11)
+        self.work()
+        c = web.state()["cards"][0]
+        self.assertEqual(([e["leaving"] for e in c["card"]], [e["later"] for e in c["next"]]), ([False] * 7 + [True] * 4, [False] * 4))
+        self.assertEqual({e["length"] for e in c["next"]}, {1500})
+        self.assertTrue(m.tick("main", at(2027, 1, 2, 2)))
+        self.assertEqual((set(self.p()["card"][:4]), self.titles()[4:]), ({e["id"] for e in c["next"]}, first[:7]))
+        self.assertEqual((self.p()["want"], self.p()["off"]), (0, []))
+        self.assertLessEqual(self.seconds(), m.MAX_CARD)
+
+    def test_short_ones_leave_and_as_many_short_ones_fit(self):
+        self.fill()
+        self.edit(lambda p: [p["library"][i].update(duration=3000) for i in p["card"][-2:]] + [p["card"].pop(0), p["card"].pop(0)])
+        self.conf(swap=2)  # two long ones go, and more than two come
+        self.work()
+        self.assertEqual(len(self.p()["next"]), 4)
+        m.tick("main", at(2027, 1, 2, 2))
+        self.assertEqual(len(self.titles()), 11)
+
+    def test_kept_ones_stay_and_own_picks_that_do_not_fit_wait(self):
+        self.fill()
+        old = self.p()["card"][-1]
+        ids = [f"{n}|{n}{k}" for k in range(20, 30) for n in "ABCD"]
+        ids = [i for i in ids if i not in self.p()["card"]][:6]
+        self.edit(lambda p: p.update(keep=[old], next=[{"id": i, "show": i[0], "title": i, "hand": True} for i in ids]))
+        self.work()
+        self.assertEqual([e["later"] for e in web.state()["cards"][0]["next"]], [False] * 4 + [True] * 2)
+        m.tick("main", at(2027, 1, 2, 2))
+        self.assertEqual((old in self.p()["card"], set(self.p()["card"][:4])), (True, set(ids[:4])))
+        self.assertEqual([q["id"] for q in self.p()["next"]], ids[4:])
+
+    def test_interrupted_swap_finishes(self):
+        self.fill()
+        self.W.mode = {"*": "gone"}
+        self.assertRaises(m.Stop, m.tick, "main", at(2027, 1, 2, 2))
+        self.assertEqual((len(self.titles()), len(self.p()["off"])), (11, 4))
+        self.W.mode = {}
+        self.assertTrue(m.tick("main", at(2027, 1, 2, 8)))
+        self.assertEqual((len(self.titles()), self.p()["off"]), (11, []))
+
+
+class HowLong(Case):
+    """What the page is told while MinusPod works. The times are from real runs."""
+    ep = {"url": "http://x/episodes/a/abc.mp3?key=K", "length": 1000}
+
+    def seen(self, status, w=None):
+        self.W.history = [{"processingDurationSeconds": n, "downloadedDuration": 1000} for n in (250, 260, 900)] + [{"x": 1}]
+        self.W.status = status
+        m.NOW.update(playlist="main", id="A|A1", stage="cleaning", since=time.time(), ahead=False)
+        m.watch(self.ep, {} if w is None else w)
+        return web.state()["now"]
+
+    def job(self, stage, took, **more): return {"episodeId": "abc", "title": "x", "stage": stage, "elapsed": took, **more}
+
+    def test_time_left(self):
+        def left(*a, **k): return self.seen({"jobs": [self.job(*a, **k)]})
+        half = {"processed": 500, "total": 1000, "unit": "seconds"}
+        n = left("pass1:transcribing", 60, stageDetail=half)  # on pace: 23% done, 260 s in all
+        self.assertEqual(n["step"], "listen")
+        self.assertAlmostEqual(n["left"], 200, delta=2)
+        n = left("pass2:transcribing", 198, progress=85, stageDetail=half)
+        self.assertEqual((n["step"], round(n["done"], 2)), ("check", .76))
+        self.assertAlmostEqual(n["left"], 62, delta=2)
+        self.assertGreater(left("pass2:transcribing", 400, stageDetail=half)["left"], 100)  # a slow day
+        self.assertLess(left("pass2:reviewing", 5000)["left"], 60)  # never stuck on a long time at the end
+        self.assertEqual([left(x, 130)["step"] for x in ("pass1:detecting:1/3", "pass1:processing", "new thing")], ["find", "cut", "listen"])
+
+    def test_without_past_runs_the_pace_alone_decides(self):
+        self.assertEqual(m.estimate(self.job("downloading", 3), 0), ("listen", None, None))
+        step, left, total = m.estimate(self.job("pass1:transcribing", 100, stageDetail={"processed": 1, "total": 1}), 0)
+        self.assertAlmostEqual(total, 222, delta=1)
+
+    def test_waiting_paused_and_finished(self):
+        other = {"jobs": [{**self.job("pass1:transcribing", 9), "episodeId": "abcd", "title": "Other"}]}
+        w = {}
+        n = self.seen(other, w)
+        self.assertEqual((n["step"], n["behind"], n["left"], n["takes"]), ("wait", "Other", None, 260))
+        self.assertEqual(self.seen({**other, "processingPaused": True})["step"], "paused")
+        w.pop("at")
+        self.seen({"jobs": [self.job("pass2:reviewing", 250)]}, w)
+        w.pop("at")
+        n = self.seen(other, w)  # done, and MinusPod went on to the next
+        self.assertEqual((n["step"], n["left"], n["done"]), ("check", 0, 1))
+        w.pop("at")
+        self.assertEqual(self.seen({**other, "queuedEpisodes": [{"episodeId": "abc"}]}, w)["step"], "wait")  # it has to start over
+
+    def test_no_answer_changes_nothing(self):
+        for bad in (None, {"jobs": [{}]}, {"jobs": 5}, []):
+            n = self.seen(bad)
+            self.assertEqual((n["step"], n["left"], n["done"]), ("", None, None))
+        m.NOW.clear()
+        self.W.status = None
+        self.assertEqual(len(self.fill()), 8)
+        self.assertEqual(web.state()["now"], {})
 
 
 class Trouble(Case):

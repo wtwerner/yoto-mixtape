@@ -112,14 +112,19 @@ def state(_=None):
             "card": [{**episode(i, p["library"][i]), "duration": p["library"][i]["duration"],
                       "added": p["library"][i].get("added", 0), "keep": i in p["keep"], "leaving": i in going}
                      for i in p["card"]],
-            "queue": p["queue"], "coming": coming,
+            "queue": p["queue"], "coming": coming, "free": m.places(pl, p),
             "next": [{"id": q["id"], "show": q["show"], "name": names.get(q["show"], q["show"]), "title": q["title"],
-                      "hand": bool(q.get("hand")), "ready": bool(q.get("ready")), "later": n >= coming}
+                      "length": q.get("length", 0), "hand": bool(q.get("hand")), "ready": bool(q.get("ready")), "later": n >= coming}
                      for n, q in enumerate(p["next"])],
             "skipped": sorted(({**episode(i, x), "why": x["why"], "t": x["t"], "unsure": x["unsure"]}
                                for i, x in p["skipped"].items() if x["t"] > time.time() - m.FORGIVE),
                               key=lambda x: -x["t"])[:20]})
-    return {"cards": cards, "now": dict(m.NOW), "problem": m.TROUBLE["problem"], "max_card": m.MAX_CARD,
+    work = dict(m.NOW)
+    finish, total = work.pop("finish", None), work.pop("total", None)
+    if work and work["stage"] == "cleaning":  # seconds left and share done; for one that waits, how long it will take
+        left = None if finish is None else max(finish - time.time(), 0)
+        work.update(left=left, done=None if left is None else max(1 - left / total, 0), takes=total)
+    return {"cards": cards, "now": work, "problem": m.TROUBLE["problem"], "max_card": m.MAX_CARD,
             "colors": m.COLORS, "glyphs": "".join(m.FONT), "time": now.isoformat(timespec="minutes"),
             "ready": {"minuspod": bool(k["minuspod_token"]), "yoto": bool(k["tokens"].get("refresh_token"))},
             "settings": {"minuspod_url": conf["minuspod_url"], "minuspod_web": conf["minuspod_web"],
@@ -154,15 +159,15 @@ def card_delete(b):
 
 def card_save(b):
     pid, title, day = b.get("card"), text(b, "title", 100), b.get("day")
-    tracks, swap = number(b, "tracks", 1, 30), number(b, "swap", 0, 30)
+    tracks, swap = number(b, "tracks", 0, 30), number(b, "swap", 0, 30)
     hour, new_days = number(b, "hour", 0, 23), number(b, "new_days", 0, 365)
     if day not in m.DAYS + ["daily", "never"]:
         raise Bad("Choose a day.")
-    if swap > tracks:
+    if tracks and swap > tracks:
         raise Bad("The number that changes can't be more than the number on the card.")
     with m.editing("config") as conf:
         pl = find(conf, pid)
-        more, moved = tracks > pl["tracks"], (day, hour) != (pl["day"], pl["hour"])
+        more, moved = (tracks or 999) > (pl["tracks"] or 999), (day, hour) != (pl["day"], pl["hour"])
         pl.update(tracks=tracks, swap=swap, day=day, hour=hour, new_days=new_days)
     named = m.on(m.load(), pid)["title"] != title
 

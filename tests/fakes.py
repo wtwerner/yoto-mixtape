@@ -16,6 +16,7 @@ class World:
         self.yoto_down, self.gate = False, None
         self.expires, self.dur, self.auth_fail, self.icon_fail, self.upload_fail = 3600, 1500, False, False, set()
         self.poll_404, self.titles, self.ads_served = False, {}, False
+        self.status, self.history, self.daily = {}, [], ""
 
 
 W = World()
@@ -103,6 +104,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.js({}, 401)
             if p == "/api/v1/feeds":
                 return self.js({"feeds": list(W.feeds.values())})
+            if p == "/api/v1/status":
+                return self.js(W.status) if W.status is not None else self.js({}, 500)
+            if p == "/api/v1/history":
+                return self.js({"history": W.history})
             ep = p.split("/")[-1]
             return self.js({"status": "processed", "processedMode": "standard", "pendingReviewMarkers": [],
                             "partialDetection": None, "incompleteCoverage": None, **W.detail.get(ep, {})})
@@ -110,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
             assert q["key"] == "K"
             n, it = p.strip("/").upper(), ""
             for k in range(30):
-                age = 2 if k == 0 else 60 + k * 7
+                age = k / 2 if n in W.daily else 2 if k == 0 else 60 + k * 7
                 it += (f"<item><title>{W.titles.get(f'{n}{k}', f'{n} ep{k}')}</title><guid>{n}{k}</guid>"
                        f"<pubDate>{email.utils.formatdate(NOW - age * 86400)}</pubDate>"
                        f"<itunes:duration>25:00</itunes:duration>"
@@ -180,7 +185,7 @@ class Case(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         m.DATA = tmp.name
         m.NOW.clear(); m.LOG.clear(); m.SIGNING_IN.clear(); m.cancel.clear(); m.TROUBLE["problem"] = ""
-        self.conf(minuspod_url=BASE)
+        self.conf(minuspod_url=BASE, tracks=8)
         m.write("secrets.json", {"client_id": "c", "minuspod_token": "mp_ok", "tokens": {"refresh_token": "r0"},
                                  "discord_webhook": BASE + "/discord"})
         self.start()

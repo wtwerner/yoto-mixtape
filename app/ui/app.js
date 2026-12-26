@@ -59,10 +59,11 @@ async function load(force) {
   const wasReady = ui.state && JSON.stringify(ui.state.ready);
   ui.locked = false;
   ui.state = s;
-  const seen = JSON.stringify([s.cards, s.now, s.problem, s.ready, s.settings, s.now.id && s.time]);
+  const { left, done, takes, ...now } = s.now;  // these change all the time, so live() puts them in place
+  const seen = JSON.stringify([s.cards, now, s.problem, s.ready, s.settings, s.now.id && s.time]);
   const typing = $("main").contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
   const settled = view() === "settings" ? wasReady !== JSON.stringify(s.ready) : seen !== ui.seen && !typing && !(view() === "shows" && ui.lookOpen);
-  if (force || settled) { ui.seen = seen; draw(); }
+  if (force || settled) { ui.seen = seen; draw(); } else live();
 }
 
 // ---------------------------------------------------------------- wording
@@ -90,7 +91,7 @@ function schedule(c) {
 function cardView(c) {
   const s = ui.state, ready = s.ready.minuspod && s.ready.yoto;
   const list = ui.order ? ui.order.map((i) => c.card.find((e) => e.id === i)).filter(Boolean) : c.card;
-  const total = list.reduce((n, e) => n + e.duration, 0), free = c.tracks - list.length;
+  const total = list.reduce((n, e) => n + e.duration, 0), free = c.free;
   const busy = c.want > 0;
   return [
     s.problem && h("p", { class: "note" }, s.problem, " ", h("a", { href: "#settings" }, "Open settings")),
@@ -109,17 +110,18 @@ function cardView(c) {
         h("span", {}, total < s.max_card ? `Room for ${long(s.max_card - total)} more` : "Full")),
       ready && c.shows.length > 0 && h("div", { class: "actions" }, busy
         ? [h("button", { "data-k": "stop", onclick: (e) => act(e.currentTarget, "card_stop", { card: c.id }, "Stopped") }, "Stop adding"),
-           h("span", {}, `${plural(c.want, "more episode")} to come`)]
+           h("span", {}, `${c.tracks ? "" : "About "}${plural(c.want, "more episode")} to come`)]
         : [free > 0 && h("button", { class: "main", "data-k": "fill",
              onclick: (e) => act(e.currentTarget, "card_fill", { card: c.id, how: "fill" }, "Started") },
-             list.length ? `Fill ${plural(free, "empty place")}` : "Fill the card"),
+             !list.length ? "Fill the card" : c.tracks ? `Fill ${plural(free, "empty place")}` : "Fill the empty space"),
            list.length > 0 && c.swap > 0 && h("button", { "data-k": "swap", onclick: (e) => confirmSwap(e, c) }, `Swap ${c.swap} now`)])),
     (!ready || !c.shows.length) && setup(c),
     working(c),
     nextUp(c),
     list.length > 0 && h("section", { class: "sheet" },
       h("h2", {}, "On the card"),
-      h("p", { class: "soft" }, "Episodes play in this order."),
+      h("p", { class: "soft" }, "Episodes play in this order.",
+        c.linked && list.some(isNew) && " To get the new ones, put the card in the player while it's on Wi-Fi."),
       h("ol", { class: "rows numbered" }, list.map((e, n) => track(c, e, n, list)))),
     c.skipped.length > 0 && h("details", { class: "sheet", open: ui.skippedOpen, ontoggle: (e) => { ui.skippedOpen = e.currentTarget.open; } },
       h("summary", {}, `Left out lately (${c.skipped.length})`),
@@ -141,10 +143,10 @@ function cardView(c) {
 
 function confirmSwap(ev, c) {
   const button = ev.currentTarget;
-  const going = c.card.filter((e) => e.leaving), next = c.next.slice(0, c.swap);
+  const going = c.card.filter((e) => e.leaving), next = c.tracks || c.day === "never" ? c.next.slice(0, c.swap) : c.next.filter((e) => !e.later);
   ask(`Swap ${c.swap} now?`, [
     next.length > 0 && `These go on: ${next.map((e) => e.title).join("; ")}. `,
-    c.next.filter((e) => e.ready).length < c.swap && "Episodes are cleaned one at a time, so this can take a few hours. ",
+    (!next.length || next.some((e) => !e.ready)) && "Episodes are cleaned one at a time, so this can take a while. ",
     going.length > 0 && `These come off as the new ones arrive: ${going.map((e) => e.title).join("; ")}.`],
     [["Swap them", () => act(button, "card_fill", { card: c.id, how: "swap" }, "Started")]]);
 }
@@ -160,38 +162,63 @@ function setup(c) {
     h("li", {}, "Come back here and fill the card, or add single episodes from a show's list.")));
 }
 
+const STEP = { listen: "Transcribing it", find: "Looking for ads", cut: "Cutting them out", check: "Checking for missed ads" };
+
+// How the episode being worked on is getting along.
+function progress(now) {
+  if (now.stage !== "cleaning") return "This takes a minute or two.";
+  if (now.step === "paused") return "MinusPod's queue is paused. Resume it there to carry on.";
+  if (now.step === "wait") return `MinusPod is busy with ${now.behind || "another episode"}.` + (now.takes ? ` This one takes about ${long(now.takes)} after that.` : "");
+  const minutes = Math.floor((Date.now() / 1000 - now.since) / 60);
+  const time = now.left == null ? (minutes < 1 ? "Just started" : `${long(minutes * 60)} so far`) : now.left < 30 ? "Almost done" : `About ${long(now.left)} left`;
+  return STEP[now.step] ? `${STEP[now.step]}. ${time}.` : `${time}.`;
+}
+
+function live() {
+  const { now } = ui.state, bar = $("bar");
+  if (!bar || !now.id) return;
+  $("progress").textContent = progress(now);
+  bar.hidden = now.done == null;
+  bar.value = now.done || 0;
+}
+
 function working(c) {
   const { now } = ui.state;
   const rest = c.queue.filter((q) => q.id !== now.id);
   if (!rest.length && !now.id) return null;
   const mine = now.playlist === c.id;
   const clean = [...c.queue, ...c.next].some((q) => q.id === now.id && q.ready);
-  const minutes = now.id ? Math.floor((Date.now() / 1000 - now.since) / 60) : 0;
+  const place = (q) => { const e = q && c.card.find((x) => x.id === q.out); return e && `Takes the place of ${e.title}.`; };
   return h("section", { class: "sheet" },
-    h("h2", {}, now.id ? (now.stage !== "cleaning" ? "Sending to Yoto" : clean ? "Checking it once more" : "Cutting the ads") : "Waiting"),
+    h("h2", {}, now.id ? (now.stage !== "cleaning" ? "Sending to Yoto" : clean ? "Checking it once more"
+      : now.step === "wait" || now.step === "paused" ? "Waiting for MinusPod" : "Cutting the ads") : "Waiting"),
     h("ul", { class: "rows" },
       now.id && h("li", {}, icon(mine ? showOf(c, now.show) : null),
         h("div", {}, h("div", { class: "title" }, now.title),
-          h("div", { class: "soft small" }, (mine ? "" : "For another card. ") + (now.ahead ? "Ahead of time, for Next up. " : "") + (minutes < 1 ? "Just started" : `${long(minutes * 60)} so far`))),
+          h("div", { class: "small", id: "progress" }, progress(now)),
+          h("progress", { id: "bar", "aria-label": "Ads cut", value: now.done || 0, hidden: now.done == null }),
+          h("div", { class: "soft small" }, mine ? (now.ahead ? "Ahead of time, for Next up." : place(c.queue.find((q) => q.id === now.id)))
+            : "For another card.")),
         h("div", { class: "actions" }, h("button", { "data-k": "skip", onclick: (e) => act(e.currentTarget, "episode_skip", { id: now.id }, "Skipping it") }, "Skip"))),
       rest.map((q) => h("li", {}, icon(showOf(c, q.show)),
-        h("div", {}, h("div", { class: "title" }, q.title), h("div", { class: "soft small" }, q.ready ? "Ads already cut. Goes on in a moment." : "Waiting its turn")),
+        h("div", {}, h("div", { class: "title" }, q.title), h("div", { class: "soft small" }, [q.ready ? "Ads already cut. Goes on in a moment." : "Waiting its turn.", place(q)].filter(Boolean).join(" "))),
         h("div", { class: "actions" }, h("button", { "data-k": "unq" + q.id,
           onclick: (e) => act(e.currentTarget, "episode_unqueue", { card: c.id, id: q.id }, "Taken back") }, "Take back"))))));
 }
 
 function nextUp(c) {
   if (!c.next.length && !(c.started && c.shows.length)) return null;
-  const { now } = ui.state, planned = c.next.some((e) => !e.later);
+  const { now } = ui.state, planned = c.next.some((e) => !e.later), ready = c.next.filter((e) => e.ready).length;
   return h("section", { class: "sheet" },
     h("h2", {}, "Next up"),
     h("p", { class: "soft" }, planned ? `Goes on the card ${day(c)} after ${clock(c.hour)}.`
       : c.coming > 0 ? (c.want ? "Picked once the card is done changing." : "Picking episodes…")
       : c.day === "never" || !c.swap ? "Line up episodes here, then swap them in when you like."
-      : "Nothing can come off the card, because every episode on it is kept."),
+      : "Nothing can come off the card, because every episode on it is kept.",
+      c.next.length > 0 && ` Ads are cut ahead of time: ${ready === c.next.length ? "all done" : `${ready} of ${c.next.length} done`}.`),
     c.next.length > 0 && h("ul", { class: "rows" }, c.next.map((e) => h("li", {}, icon(showOf(c, e.show)),
       h("div", {}, h("div", { class: "title" }, e.title),
-        h("div", { class: "soft small" }, [e.name, e.hand && "your pick",
+        h("div", { class: "soft small" }, [e.name, e.length && long(e.length), e.hand && "your pick",
           e.ready ? "ads cut" : now.id === e.id && now.ahead ? "cutting the ads now" : "ads not cut yet",
           e.later && c.coming > 0 && "waits for a later change"].filter(Boolean).join(", "))),
       h("div", { class: "actions" },
@@ -206,7 +233,7 @@ const day = (c) => c.next_at ? new Date(c.next_at).toLocaleDateString(undefined,
 
 // Swap one episode for another now, starting from either of them.
 function swapOne(c, on, off) {
-  const free = c.tracks - c.card.length, open = c.card.filter((e) => !e.keep && !c.queue.some((q) => q.out === e.id));
+  const free = c.free, open = c.card.filter((e) => !e.keep && !c.queue.some((q) => q.out === e.id));
   const oldest = [...open].sort((a, b) => a.added - b.added)[0];
   const list = (label, items, value) => {
     const el = h("select", {}, items.map(([v, t]) => h("option", { value: v }, t)));
@@ -215,7 +242,7 @@ function swapOne(c, on, off) {
   };
   const name = (e) => [e.id, `${e.title} (${e.name})`];
   const [a, first] = list("Goes on", c.next.map(name), on || c.next[0].id);
-  const [b, second] = list("Comes off", [...(free > 0 || !open.length ? [["", free > 0 ? "Nothing, there is an empty place" : "Nothing can come off"]] : []), ...open.map(name)],
+  const [b, second] = list("Comes off", [...(free > 0 || !open.length ? [["", free > 0 ? "Nothing, there is room" : "Nothing can come off"]] : []), ...open.map(name)],
     off || (free > 0 || !oldest ? "" : oldest.id));
   const d = $("dialog");
   d.replaceChildren(h("h2", {}, "Swap an episode"), h("form", { class: "stack", onsubmit: async (ev) => {
@@ -229,6 +256,8 @@ function swapOne(c, on, off) {
   d.showModal();
 }
 
+const isNew = (e) => Date.now() / 1000 - e.added < 86400;
+
 function track(c, e, n, list) {
   const move = (by) => () => {
     const ids = list.map((x) => x.id);
@@ -241,7 +270,7 @@ function track(c, e, n, list) {
   const next = c.day === "daily" ? "next" : c.day === "never" ? "" : DAY[c.day];
   return h("li", {}, h("span", { class: "num" }, n + 1), icon(showOf(c, e.show)),
     h("div", {}, h("div", { class: "title" }, e.title),
-      h("div", { class: "soft small" }, `${e.name}, ${long(e.duration)} `, e.leaving && c.next_at &&
+      h("div", { class: "soft small" }, `${e.name}, ${long(e.duration)} `, isNew(e) && !list.every(isNew) && [h("span", { class: "tag new" }, "New"), " "], e.leaving && c.next_at &&
         h("span", { class: "tag" }, `Leaves ${next}`))),
     h("div", { class: "actions" },
       h("button", { "data-k": "keep" + e.id, "aria-pressed": String(e.keep), title: "A kept episode is never swapped out",
@@ -420,12 +449,12 @@ function settingsView(c) {
       h("h2", {}, "This card"),
       field("Name", "title", { value: c.title, required: true, maxlength: 100 }, "Shown in the Yoto app. You can change the cover picture there."),
       h("div", { class: "pair" },
-        pickOne("Episodes on the card", "tracks", c.tracks, count(1, 20), "Yoto allows about 5 hours, so long episodes may mean fewer. A lower number applies at the next change."),
-        pickOne("New ones each time", "swap", c.swap, count(0, 20), "The ones that have been on longest come off.")),
+        pickOne("Episodes on the card", "tracks", c.tracks, [[0, "As many as fit"], ...count(1, 20)], "Yoto allows 5 hours. A lower number applies at the next change."),
+        pickOne("New ones each time", "swap", c.swap, count(0, 20), "The ones that have been on longest come off. With as many as fit, the time they free is filled again.")),
       h("div", { class: "pair" },
         pickOne("Changes", "day", c.day, [["daily", "Every day"], ...Object.entries(DAY).map(([k, v]) => [k, "Every " + v]), ["never", "Only when I change it"]]),
         pickOne("Not before", "hour", c.hour, Array.from({ length: 24 }, (_, i) => [i, clock(i)]), `It is ${new Date(time).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} where Mixtape runs.`),
-        pickOne("Count as a new release for", "new_days", c.new_days, [[0, "Don't favour new releases"], [7, "1 week"], [14, "2 weeks"], [21, "3 weeks"], [30, "30 days"], [60, "60 days"]], "New releases go on before older episodes.")),
+        pickOne("Count as a new release for", "new_days", c.new_days, [[0, "Don't favour new releases"], [7, "1 week"], [14, "2 weeks"], [21, "3 weeks"], [30, "30 days"], [60, "60 days"]], "The shows always take turns. When it's a show's turn, its new release goes on before older episodes.")),
       h("div", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Save card"))),
 
     h("form", { class: "sheet", id: "minuspod", onsubmit: submit("minuspod_connect", (f) => ({ url: f.url.value, web: f.web.value, token: f.token.value }), "MinusPod is connected") },
