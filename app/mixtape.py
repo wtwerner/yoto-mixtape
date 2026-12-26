@@ -866,8 +866,8 @@ def place(pid, ep, info, auto):
         p["used"][ep["id"]] = {"t": time.time(), "same": ep["same"]}
         p["skipped"].pop(ep["id"], None)
         p["next"], p["planned"] = [q for q in p["next"] if q["id"] != ep["id"]], 0
-        if auto:
-            p["want"] = max(p["want"] - 1, 0) if pl["tracks"] else slots(p, room(p, p["off"]))
+        if auto and p["want"]:  # 0 when it was stopped during the upload
+            p["want"] = p["want"] - 1 if pl["tracks"] else slots(p, room(p, p["off"]))
         publish(s, pl)
         log("  on the card")
         return "added" if len(p["card"]) > before else "swapped"

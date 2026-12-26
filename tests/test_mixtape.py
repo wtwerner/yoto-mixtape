@@ -459,6 +459,15 @@ class AsManyAsFit(Case):
         self.assertEqual((old in self.p()["card"], set(self.p()["card"][:4])), (True, set(ids[:4])))
         self.assertEqual([q["id"] for q in self.p()["next"]], ids[4:])
 
+    def test_stop_during_an_upload_holds(self):
+        real = m.upload
+        def upload(*a):
+            web.card_stop({"card": "main"})
+            return real(*a)
+        with mock.patch.object(m, "upload", upload):
+            self.fill()
+        self.assertEqual((len(self.titles()), self.p()["want"]), (1, 0))
+
     def test_interrupted_swap_finishes(self):
         self.fill()
         self.W.mode = {"*": "gone"}
