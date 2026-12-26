@@ -132,5 +132,8 @@ dialog .stack { display: grid; gap: .5rem; margin-top: 1.25rem; }
   .rows > li:not(.plain) > .actions { grid-column: 2 / -1; margin-left: -.6rem; }
   .rows > li:not(.plain) > .actions button:not(.quiet):first-child { margin-left: .6rem; }
   .rows > li.plain > .actions { grid-column: 1 / -1; }
+  .rows > li:not(.plain) > .actions:has(.square) { grid-column: 1 / -1; margin-left: 0; gap: .15rem; justify-content: space-between; }
+  .rows > li:not(.plain) > .actions:has(.square) button:first-child { margin-left: 0; }
+  .rows .actions:has(.square) .quiet:not(.square) { padding-inline: .4rem; }
   .sheet { padding: 1rem; }
 }

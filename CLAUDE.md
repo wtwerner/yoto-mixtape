@@ -11,6 +11,7 @@ Podcast RSS -> MinusPod (transcribes, cuts ads) -> `app/mixtape.py` (picks, chec
 - Yoto refresh tokens work once. `token()` renews under a lock and saves at once.
 - Never hold a lock while MinusPod works (it can take hours). Change files only through `editing()`, in short steps, and re-read the state after anything slow. Locks are not re-entrant; take `state` before `secrets`.
 - If Yoto can't be reached, an edit from the page changes nothing: `change()` publishes before the state is saved.
+- "Next up" (`next` in the state) is what the next scheduled refresh uses first. `plan()` fills it, `prepare()` has MinusPod clean it early, one episode per pass so anything asked for goes first. Being cleaned early proves nothing: every episode is downloaded and inspected again before it goes on. Neither step may hold up a refresh or raise an alarm when MinusPod is away.
 - Nothing is automatic until someone fills the card the first time.
 - Auto-process stays off in MinusPod, so only picked episodes cost anything.
 - Secrets go into the page but never come out, and that includes feed links, which contain a key. A saved token is never sent to a new address.
@@ -23,4 +24,4 @@ Podcast RSS -> MinusPod (transcribes, cuts ads) -> `app/mixtape.py` (picks, chec
 `.env`, `secrets.json`, feed links (they contain a key).
 
 ## Tests
-`python3 -W ignore -m unittest discover -s tests` (about 20 s; run the classes at the same time for about 5). `tests/fakes.py` has the fake servers.
+`python3 -W ignore -m unittest discover -s tests` (about 30 s; run the classes at the same time for about 10). `tests/fakes.py` has the fake servers.

@@ -227,8 +227,147 @@ class ByHand(Case):
         self.held(lambda: web.card_stop({"card": "main"}))
         self.assertEqual((self.titles(), self.p()["want"]), (now, 0))
 
+    def test_swap_takes_the_place_of_the_one_it_replaces(self):
+        first, ids = self.fill(), self.p()["card"]
+        self.edit(lambda p: p["queue"].append({"id": "A|A20", "show": "A", "title": "x", "out": ids[2]}))
+        m.work(at(2026, 12, 26, 13))
+        self.assertEqual(self.titles(), first[:2] + ["A: A ep20"] + first[3:])
+        self.edit(lambda p: (p["keep"].append(ids[4]),  # kept after it was asked for, so the oldest goes instead
+                             p["queue"].append({"id": "B|B20", "show": "B", "title": "x", "out": ids[4]})))
+        m.work(at(2026, 12, 26, 13))
+        self.assertIn(first[4], self.titles())
+        self.assertEqual((self.titles()[0], len(self.titles())), ("B: B ep20", 8))
+
+    def test_nothing_changes_when_a_swap_does_not_fit(self):
+        first, ids = self.fill(), self.p()["card"]
+        self.edit(lambda p: (p.update(keep=ids[1:]), p["queue"].append({"id": "A|A20", "show": "A", "title": "x", "out": ids[0]})))
+        self.W.dur = 3500  # with the kept ones, over Yoto's limit
+        with mock.patch.object(m, "MAX_CARD", 7 * 1500 + 3000):
+            m.work(at(2026, 12, 26, 13))
+        self.assertEqual((self.p()["card"], self.titles()), (ids, first))
 
 
+class NextUp(Case):
+    def setUp(self):
+        super().setUp()
+        self.edit(lambda p: p.update(blocked={"A|A20": "x"}))  # so the first fill can't pick it
+
+    def work(self, times=1, when=at(2026, 12, 26, 13)):
+        for _ in range(times): m.work(when)
+
+    def next(self): return [q["id"] for q in self.p()["next"]]
+    def hand(self, *ids): self.edit(lambda p: p.update(planned=0, blocked={}, next=[{"id": i, "show": i[0], "title": i, "hand": True} for i in ids]))
+
+    def test_shown_ahead_and_used_on_the_day(self):
+        first = self.fill()
+        self.work()
+        plan = self.next()
+        self.assertEqual((len(plan), {i[0] for i in plan}), (4, set("ABCD")))  # as balanced as picking one by one
+        self.assertFalse(set(plan) & set(self.p()["card"]))
+        self.assertEqual([q.get("ready", False) for q in self.p()["next"]], [True, False, False, False])  # one each pass
+        kick = m.load()["kick"]
+        self.work(3)
+        self.assertEqual((self.next(), all(q["ready"] for q in self.p()["next"]), m.load()["kick"]), (plan, True, kick + 3))
+        self.work()
+        self.assertEqual((m.load()["kick"], self.titles()), (kick + 3, first))  # nothing left to do, card untouched
+        self.assertTrue(m.tick("main", at(2027, 1, 2, 2)))
+        self.assertEqual((self.p()["card"][:4][::-1], self.titles()[4:]), (plan, first[:4]))
+        self.work(when=at(2027, 1, 2, 3))
+        self.assertEqual((len(self.next()), set(self.next()) & set(plan)), (4, set()))
+
+    def test_nothing_is_planned_before_someone_starts_it(self):
+        m.write("state.json", {})
+        self.work()
+        self.assertEqual((self.p()["next"], self.W.hits), ([], {}))
+
+    def test_nothing_is_planned_without_a_schedule_but_picks_are_cleaned(self):
+        self.fill()
+        self.conf(day="never")
+        self.hand("A|A20")
+        self.work(2)
+        self.assertEqual([(q["id"], q["ready"]) for q in self.p()["next"]], [("A|A20", True)])
+
+    def test_own_picks_go_first_and_extra_ones_wait(self):
+        self.fill()
+        ids = [f"{n}|{n}{k}" for k in (20, 21) for n in "ABC"]
+        ids = [i for i in ids if i not in self.p()["card"]][:5]
+        self.hand(ids[0])
+        self.work()
+        self.assertEqual((self.next()[0], len(self.next())), (ids[0], 4))
+        self.hand(*ids)
+        self.work()
+        self.assertEqual(self.next(), ids)
+        m.tick("main", at(2027, 1, 2, 2))
+        self.assertEqual((set(self.p()["card"][:4]), self.next()), (set(ids[:4]), ids[4:]))
+
+    def test_a_trailer_picked_by_hand_is_used(self):
+        self.W.titles = {"A20": "Trailer: picked anyway"}
+        self.fill()
+        self.hand("A|A20")
+        m.tick("main", at(2027, 1, 2, 2))
+        self.assertIn("A|A20", self.p()["card"])
+
+    def test_new_release_takes_the_place_of_an_older_one(self):
+        self.edit(lambda p: p.update(blocked={"A|A0": "x"}))
+        self.fill()
+        self.work()
+        plan = self.next()
+        self.edit(lambda p: p.update(blocked={}))  # as if it came out now
+        self.work()
+        self.assertEqual(self.next(), plan)  # looked at only now and then
+        self.edit(lambda p: p.update(planned=time.time() - m.REPLAN - 1))
+        self.work()
+        self.assertEqual(self.next(), ["A|A0"] + plan[:3])
+        self.edit(lambda p: p.update(planned=0))
+        self.work()
+        self.assertEqual(self.next(), ["A|A0"] + plan[:3])
+
+    def test_possible_ads_are_found_early_and_replaced(self):
+        self.fill()
+        self.hand("A|A20")
+        self.W.detail = {"A20": {"pendingReviewMarkers": [{}]}}
+        self.work()
+        self.assertEqual(self.p()["skipped"]["A|A20"]["unsure"], True)
+        self.assertIn("Taken out of Next up", self.W.discord[-1])
+        self.work()
+        self.assertEqual((len(self.next()), "A|A20" in self.next()), (4, False))
+
+    def test_cleaned_early_is_still_checked_on_the_day(self):
+        self.fill()
+        self.hand("A|A20")
+        self.work()
+        self.assertTrue(self.p()["next"][0]["ready"])
+        self.W.mode = {"A20": "redirect"}
+        m.tick("main", at(2027, 1, 2, 2))
+        self.assertFalse("A|A20" in self.p()["card"] or self.W.ads_served)
+        self.assertEqual(len(self.titles()), 8)
+
+    def test_gives_up_after_a_few_failures(self):
+        self.fill()
+        self.W.mode = {"*": "gone"}
+        self.work(m.MISSES + 3)
+        self.assertEqual((self.p()["misses"], len(self.p()["skipped"]), len(self.next())), (m.MISSES, m.MISSES, 4))
+
+    def test_minuspod_away_is_no_alarm(self):
+        self.fill()
+        with mock.patch.object(m, "feeds", side_effect=ConnectionError("x")):
+            self.assertTrue(m.work(at(2026, 12, 26, 13)))
+        self.assertEqual((self.next(), self.p()["planned"]), ([], 0))
+        self.work()
+        self.assertEqual(len(self.next()), 4)
+
+    def test_all_kept_plans_nothing(self):
+        self.fill()
+        self.edit(lambda p: p.update(keep=list(p["card"])))
+        self.work()
+        self.assertEqual(self.next(), [])
+
+    def test_gone_from_the_feed(self):
+        self.fill()
+        self.hand("A|nope")
+        m.tick("main", at(2027, 1, 2, 2))
+        self.assertIn("not in the show's feed", self.p()["skipped"]["A|nope"]["why"])
+        self.assertEqual((len(self.titles()), self.next()), (8, []))
 
 
 class Trouble(Case):

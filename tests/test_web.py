@@ -89,6 +89,72 @@ class Cards(Web):
         where = {e["id"]: e["where"] for e in self.do("episode_list", card="main", show="A")["episodes"]}
         self.assertEqual((where[e["id"]], where["A|A25"]), ("card", "blocked"))
 
+    def test_next_up(self):
+        self.fill()
+        m.work(at(2026, 12, 26, 13))
+        c = self.on()
+        self.assertEqual((c["coming"], [(e["hand"], e["later"]) for e in c["next"]]), (4, [(False, False)] * 4))
+        self.assertEqual(sum(e["leaving"] for e in c["card"]), 4)
+        e = next(e for e in self.do("episode_list", card="main", show="A")["episodes"] if not e["where"] and not e["note"])
+        self.do("episode_next", card="main", id=e["id"], show="A", title=e["title"])
+        self.assertEqual((self.on()["next"][0]["id"], self.on()["next"][0]["hand"]), (e["id"], True))
+        self.assertEqual({x["id"]: x["where"] for x in self.do("episode_list", card="main", show="A")["episodes"]}[e["id"]], "next")
+        m.work(at(2026, 12, 26, 13))
+        self.assertEqual((len(self.on()["next"]), self.on()["next"][0]["ready"]), (4, True))
+        # Taken out: another is picked, and this one is left alone for a while.
+        gone = self.on()["next"][3]["id"]
+        self.do("episode_pass", card="main", id=gone)
+        m.work(at(2026, 12, 26, 13))
+        self.assertEqual((len(self.on()["next"]), gone in [x["id"] for x in self.on()["next"]]), (4, False))
+        self.assertIn(gone, self.p()["passed"])
+        self.do("episode_block", card="main", id=self.on()["next"][3]["id"], title="x", on=True)
+        self.assertEqual(len(self.on()["next"]), 3)
+        self.do("episode_next", 400, card="main", id=self.p()["card"][0], show="A", title="x")
+        self.do("show_remove", card="main", show="A")
+        self.assertNotIn("A", [x["show"] for x in self.on()["next"]])
+
+    def test_swap_one_now(self):
+        first = self.fill()
+        m.work(at(2026, 12, 26, 13))
+        ids, up = self.p()["card"], self.on()["next"]
+        swap = lambda code, n, out: self.do("episode_add", code, card="main", id=up[n]["id"], show=up[n]["show"], title="x", out=out)
+        swap(400, 0, "not there")
+        self.do("episode_keep", card="main", id=ids[0], on=True)
+        swap(400, 0, ids[0])
+        swap(200, 0, ids[5])
+        swap(400, 1, ids[5])
+        self.assertEqual(([q["id"] for q in self.p()["queue"]], len(self.on()["next"])), ([up[0]["id"]], 3))
+        m.work(at(2026, 12, 26, 13))
+        self.assertEqual(self.p()["card"], ids[:5] + [up[0]["id"]] + ids[6:])
+        self.assertEqual(len(self.titles()), len(first))
+        self.assertEqual((len(self.on()["next"]), self.on()["coming"]), (4, 4))  # the scheduled swap still happens in full
+
+    def test_changes_while_next_up_is_cleaned(self):
+        self.fill()
+        def during(f):
+            self.edit(lambda p: p.update(planned=0))
+            with mock.patch.object(m, "inspect", lambda ep: f(ep["id"])):
+                m.work(at(2026, 12, 26, 13))
+        seen = []
+        def stop(i): seen.append(i); self.assertTrue(self.see()["now"]["ahead"]); self.do("card_stop", card="main")
+        during(stop)  # Stop is about the card, not this
+        self.assertEqual([q["id"] for q in self.p()["next"] if q.get("ready")], seen)
+        def skip(i): seen.append(i); self.do("episode_skip", id=i)
+        during(skip)
+        self.assertNotIn(seen[1], [q["id"] for q in self.p()["next"]])
+        def now(i): seen.append(i); self.do("episode_add", card="main", id=i, show=i[0], title="x")
+        during(now)
+        self.assertEqual([q["id"] for q in self.p()["queue"]], [seen[2]])
+        m.work(at(2026, 12, 26, 13))
+        self.assertEqual((self.p()["card"][0], self.p()["skipped"]), (seen[2], {}))
+
+    def test_new_show_joins_next_up(self):
+        self.fill()
+        m.work(at(2026, 12, 26, 13))
+        self.do("show_add", card="main", rss=f"{BASE}/rss/new", name="Zed")
+        m.work(at(2026, 12, 26, 13))
+        self.assertIn("Zed", [x["show"] for x in self.on()["next"]])
+
     def test_settings_of_a_card(self):
         self.fill()
         ok = dict(card="main", title="Podcast Mixtape", tracks=8, swap=4, day="sat", hour=1, new_days=21)

@@ -29,12 +29,17 @@ MAX_TRACK, MIN_TRACK = 60 * 60, 4 * 60
 MAX_BYTES = 100_000_000
 MAX_FEED = 40_000_000
 FORGIVE = 14 * 86400                          # a failed episode gets another chance after this
+REPLAN = 6 * 3600                             # how often to look for new releases to put in "Next up"
+MISSES = 6                                    # planned episodes that may fail before the rest wait for their turn
 SKIP = re.compile(r"\b(trailer|promo|coming soon|introducing|sneak peek|announcement)\b", re.I)
 RERUN = re.compile(r"\W*\b(encore|rerun|re-?release|re-?broadcast)\b\W*", re.I)
 UA = "YotoMixtape/2.0"
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 COLORS = ["#e8772e", "#2f7de1", "#2fa35a", "#8a4fd0", "#d13b52", "#0d8f8f", "#b0681a", "#c2378f", "#5a6b1e", "#4a55c7"]
+
+
+GONE = "it is not in the show's feed any more"
 
 
 class Skip(Exception):
@@ -139,7 +144,11 @@ def on(s, pid):
     """One playlist's part of the state."""
     p = s["playlists"].setdefault(pid, {})
     for k, v in {"card_id": "", "title": "Podcast Mixtape", "rename": False, "card": [], "library": {}, "used": {},
-                 "skipped": {}, "blocked": {}, "keep": [], "queue": [],
+                 "skipped": {}, "blocked": {}, "keep": [],
+                 "queue": [],                # going on now, picked by hand; "out" is the one it replaces
+                 "next": [],                 # going on at the next refresh; "hand": picked by hand, "ready": ads are cut
+                 "passed": {},               # taken out of "next" by hand, so not picked for a while
+                 "planned": 0, "misses": 0,  # when "next" was last worked out, and how many in it failed since
                  "started": False,           # nothing is automatic until someone starts it
                  "due": "", "want": 0,       # the last refresh begun, and episodes it still has to add
                  "fill": False}.items():     # filling empty places, rather than swapping
@@ -392,21 +401,28 @@ def episodes(show_id, feed, every=False):
     return out
 
 
-def pick(pl, p, pool, tried):
-    """New releases first, then the back catalogue of whichever show is least on the card."""
+def choices(pl, p, pool, tried):
+    """What may be picked: new releases, everything not heard yet, and everything."""
     now = time.time()
     resting = {i for i, x in p["skipped"].items()
                if x["t"] > now - (6 * 86400 if x["unsure"] else FORGIVE) and (x["unsure"] or x["n"] >= 3)}
-    out = resting | set(p["blocked"]) | set(p["card"]) | {q["id"] for q in p["queue"]} | tried
+    passed = {i for i, t in p["passed"].items() if t > now - FORGIVE}
+    out = resting | passed | set(p["blocked"]) | set(p["card"]) | {q["id"] for q in p["queue"] + p["next"]} | tried
     free = [e for e in pool if e["id"] not in out]
     heard = {u["same"] for u in p["used"].values()}
     unused = [e for e in free if e["id"] not in p["used"] and e["same"] not in heard]
-    new = [e for e in unused if e["pub"] > now - pl["new_days"] * 86400]
+    return [e for e in unused if e["pub"] > now - pl["new_days"] * 86400], unused, free
+
+
+def pick(pl, p, pool, tried, on_card=None):
+    """New releases first, then the back catalogue of whichever show is least on the card."""
+    new, unused, free = choices(pl, p, pool, tried)
     if new:
         return max(new, key=lambda e: e["pub"])
     if not free:
         return None
-    on_card = [p["library"][i]["show"] for i in p["card"]]
+    if on_card is None:
+        on_card = [p["library"][i]["show"] for i in p["card"]]
     recent = on_card[0] if on_card else ""
     group = unused or free
     names = {e["show"] for e in group}
@@ -653,11 +669,16 @@ def publish(s, pl, tries=6):
 
 # --------------------------------------------------------------------- run
 
-def fetch(pl, ep):
-    """Clean, check and upload one episode. Slow, so it runs without holding any lock."""
+def fetch(pl, ep, ahead=False):
+    """Clean, check and upload one episode. Slow, so it runs without holding any lock.
+
+    `ahead`: only have MinusPod clean it, and check the result. MinusPod keeps the file, so when its
+    turn comes this goes quickly, and it is checked again then.
+    """
     cancel.clear()
-    NOW.update(playlist=pl["id"], id=ep["id"], show=ep["show"], title=ep["title"], stage="cleaning", since=time.time())
-    log(f"{ep['show']}: {ep['title']}")
+    NOW.update(playlist=pl["id"], id=ep["id"], show=ep["show"], title=ep["title"], stage="cleaning", since=time.time(),
+               ahead=ahead)
+    log(f"{'Next up, ' if ahead else ''}{ep['show']}: {ep['title']}")
     try:
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "a.mp3")
@@ -665,6 +686,8 @@ def fetch(pl, ep):
             inspect(ep)
             if cancel.is_set():
                 raise Cancelled()
+            if ahead:
+                return None
             NOW["stage"] = "uploading"
             info = upload(path, sha, ep["length"])
     finally:
@@ -681,6 +704,22 @@ def leaving(p, new=None):
     where = {i: n for n, i in enumerate(p["card"])}
     return sorted((i for i in p["card"] if i != new and i not in p["keep"]),
                   key=lambda i: (p["library"][i].get("added", 0), -where[i]))
+
+
+def places(pl, p):
+    """Empty places on the card. None if it is nearly full by length."""
+    space = MAX_CARD - sum(p["library"][i]["duration"] for i in p["card"])
+    return max(pl["tracks"] - len(p["card"]), 0) if space > 45 * 60 else 0
+
+
+def going(pl, p):
+    """What the next scheduled refresh takes off: one for each swap that has no empty place to use."""
+    return leaving(p)[:max(pl["swap"] - places(pl, p), 0)] if pl["day"] != "never" else []
+
+
+def coming(pl, p):
+    """How many episodes the next scheduled refresh puts on."""
+    return places(pl, p) + len(going(pl, p)) if p["started"] and pl["day"] != "never" else 0
 
 
 def trim(pl, p, new):
@@ -701,20 +740,29 @@ def place(pid, ep, info, auto):
     """Put a finished episode on the card. "added", "swapped", or "full" when it didn't fit."""
     with editing("state") as s:
         pl, p = playlist(pid), on(s, pid)
-        if not pl or not auto and all(q["id"] != ep["id"] for q in p["queue"]):
+        asked = next((q for q in p["queue"] if q["id"] == ep["id"]), None)
+        if not pl or not auto and not asked or auto and (ep["id"] in p["passed"] or ep["id"] in p["blocked"]):
             raise Cancelled()  # taken back while it was being cleaned
+        was = p["card"]
         names = {x["id"] for x in pl["shows"]}  # a removed show's episodes leave now, except kept ones
         p["card"] = [i for i in p["card"] if i != ep["id"] and (p["library"][i]["show"] in names or i in p["keep"])]
         before = len(p["card"])
         p["library"][ep["id"]] = {"show": ep["show"], "title": ep["title"], "added": time.time(), **info}
-        p["card"].insert(0, ep["id"])
+        out, spot = (asked or {}).get("out"), 0
+        if out in p["card"] and out not in p["keep"]:  # a swap by hand: it takes the other one's place
+            spot = p["card"].index(out)
+            p["card"].remove(out)
+            log(f"  off: {p['library'][out]['title']}")
+        p["card"].insert(spot, ep["id"])
         p["queue"] = [q for q in p["queue"] if q["id"] != ep["id"]]
         if not trim(pl, p, ep["id"]):
             p["library"].pop(ep["id"])
+            p["card"] = was  # nothing is sent to Yoto, so nothing may change here
             log("Everything on the card is kept, so nothing new fits.")
             return "full"
         p["used"][ep["id"]] = {"t": time.time(), "same": ep["same"]}
         p["skipped"].pop(ep["id"], None)
+        p["next"], p["planned"] = [q for q in p["next"] if q["id"] != ep["id"]], 0
         if auto:
             p["want"] = max(p["want"] - 1, 0)
         publish(s, pl)
@@ -726,7 +774,9 @@ def note_skip(pid, ep, why, strikes=0, unsure=False):
     log(f"  skipped: {why}")
     with editing("state") as s:
         p = on(s, pid)
-        p["queue"] = [q for q in p["queue"] if q["id"] != ep["id"]]
+        for k in ("queue", "next"):
+            p[k] = [q for q in p[k] if q["id"] != ep["id"]]
+        p["planned"] = 0
         x = p["skipped"].get(ep["id"], {"n": 0, "t": 0})
         p["skipped"][ep["id"]] = {"n": (x["n"] if x["t"] > time.time() - FORGIVE else 0) + strikes, "t": time.time(),
                                   "unsure": unsure, "show": ep["show"], "title": ep["title"], "why": why}
@@ -734,6 +784,32 @@ def note_skip(pid, ep, why, strikes=0, unsure=False):
 
 def bullets(head, items):
     return f"\n{head}\n" + "\n".join("• " + t[:300] for t in items) if items else ""
+
+
+def gather(pl):
+    """Every episode of a playlist's shows by id, and the shows whose feed could be read."""
+    links, found, read_ = feeds(pl["shows"]), {}, set()
+    for x in pl["shows"]:
+        try:
+            if x["id"] in links:
+                found.update((e["id"], e) for e in episodes(x["id"], links[x["id"]], every=True))
+                read_.add(x["id"])
+        except (OSError, ValueError, ET.ParseError) as e:
+            log(f"{x['name']}: feed not available ({type(e).__name__})")
+    return found, read_
+
+
+def look_up(pl, q):
+    """An episode picked earlier, as its show's feed has it now."""
+    show = next((x for x in pl["shows"] if x["id"] == q["show"]), None)
+    if show:
+        link = feeds([show]).get(show["id"])
+        if not link:
+            raise ConnectionError("MinusPod did not give a feed link")
+        for e in episodes(show["id"], link, every=True):
+            if e["id"] == q["id"]:
+                return e
+    raise Skip(GONE, 0)
 
 
 def work_queue():
@@ -746,13 +822,10 @@ def work_queue():
             show = next((x for x in pl["shows"] if x["id"] == ep["show"]), None)
             why, title = "", f"{show['name'] if show else ep['show']}: {ep['title']}"
             try:
-                link = feeds([show]).get(show["id"]) if show else None
                 try:
-                    found = next((e for e in episodes(show["id"], link, True) if e["id"] == ep["id"]), None) if link else None
-                except (OSError, ET.ParseError, ValueError) as e:
+                    found = look_up(pl, ep)
+                except (ET.ParseError, ValueError, OSError) as e:
                     raise Skip(f"its feed could not be read ({type(e).__name__})", 0)
-                if not found:
-                    raise Skip("it is not in the show's feed any more", 0)
                 if place(pl["id"], found, fetch(pl, found), auto=False) == "full":
                     why = "everything on the card is kept, so there was no room"
                     note_skip(pl["id"], ep, why)
@@ -773,19 +846,93 @@ def work_queue():
                    f"🎧 New on {name}: {title}\nPut the card in the player while it's on Wi-Fi so it downloads.")
 
 
+def plan(pid):
+    """Work out "Next up": what the next scheduled refresh puts on, so it can be seen, changed and cleaned before then.
+
+    Episodes picked by hand stay. Of the others, one gives way when a new release comes out.
+    """
+    s = load()
+    pl, p, kicked = playlist(pid), on(s, pid), s["kick"]
+    if not pl or p["want"] or time.time() - p["planned"] < REPLAN:
+        return
+    found, seen = gather(pl) if coming(pl, p) else ({}, set())
+    with editing("state") as s:
+        pl, p = playlist(pid), on(s, pid)
+        if not pl:
+            s["playlists"].pop(pid)
+            return
+        names, count = {x["id"] for x in pl["shows"]}, coming(pl, p)
+        cutoff = time.time() - pl["new_days"] * 86400
+        is_new = lambda q: found.get(q["id"], {"pub": 0})["pub"] > cutoff
+        hand = [q for q in p["next"] if q.get("hand")]
+        rest = [q for q in p["next"] if not q.get("hand") and q["show"] in names and q["id"] not in p["blocked"]
+                and (q["id"] in found or q["show"] not in seen)]
+        room = max(count - len(hand), 0)
+        rest = sorted(rest, key=lambda q: not is_new(q))[:room]
+        pool = [e for e in found.values() if not e["note"] and e["show"] in names]
+        stay = [p["library"][i]["show"] for i in p["card"] if i not in going(pl, p)]
+        while room:
+            p["next"] = hand + rest
+            same = {found[q["id"]]["same"] for q in p["next"] if q["id"] in found}
+            free = [e for e in pool if e["same"] not in same]
+            if len(rest) == room:  # full, so only a new release gets in, instead of an older episode
+                if is_new(rest[-1]) or not choices(pl, p, free, set())[0]:
+                    break
+                rest.pop()
+            ep = pick(pl, p, free, set(), [q["show"] for q in reversed(hand + rest)] + stay)
+            if not ep:
+                break
+            rest.append({k: ep[k] for k in ("id", "show", "title")})
+            rest.sort(key=lambda q: not is_new(q))
+        p["next"] = hand + rest
+        p["passed"] = {i: t for i, t in p["passed"].items() if t > time.time() - FORGIVE}
+        if s["kick"] == kicked and (found or not count):  # otherwise something changed meanwhile: look again
+            p["planned"] = time.time()
+
+
+def prepare():
+    """Have the ads cut from one "Next up" episode ahead of time. True if there may be more to do.
+
+    A failure here costs nothing on the day: another episode is picked in its place.
+    """
+    for pl in config()["playlists"]:
+        p = on(load(), pl["id"])
+        q = next((q for q in p["next"] if not q.get("ready")), None)
+        if not q or p["want"] or p["misses"] >= MISSES:
+            continue
+        why = None
+        try:
+            fetch(pl, look_up(pl, q), ahead=True)
+        except Cancelled:
+            log("  skipped by hand")
+        except (Unsure, Skip) as e:
+            why = e
+        with editing("state") as s:
+            if not playlist(pl["id"]):
+                return True
+            p = on(s, pl["id"])
+            mine = next((x for x in p["next"] if x["id"] == q["id"]), None)
+            if mine and why:
+                p["misses"] += 1
+            elif mine and not cancel.is_set():
+                mine["ready"] = True
+        if mine and why:  # if it was moved or taken out meanwhile, this no longer matters
+            note_skip(pl["id"], q, str(why), getattr(why, "strikes", 0), isinstance(why, Unsure))
+            if mine.get("hand"):
+                name = next((x["name"] for x in pl["shows"] if x["id"] == q["show"]), q["show"])
+                notify(f"⚠️ Taken out of Next up for {p['title']}: {name}: {q['title']} ({why})")
+        return True
+    return False
+
+
 def refresh(pid):
-    """Add the episodes this playlist still wants.
+    """Add the episodes this playlist still wants: those in "Next up" first, then more of its own choice.
 
     True when finished, False when some are still missing and it is worth trying again later.
     """
     pl, p = playlist(pid), on(load(), pid)
-    links, pool = feeds(pl["shows"]), []
-    for x in pl["shows"]:
-        try:
-            pool += episodes(x["id"], links[x["id"]]) if x["id"] in links else []
-        except (OSError, ValueError, ET.ParseError) as e:
-            log(f"{x['name']}: feed not available ({e})")
-    if not pool:
+    found, seen = gather(pl)
+    if not found:
         raise RuntimeError("no feed could be read")
     title = lambda e: f"{e.get('name', e['show'])}: {e['title']}"
     was = {i: title(p["library"][i]) for i in p["card"]}
@@ -799,7 +946,11 @@ def refresh(pid):
         if len(tried) >= most:
             break
         names = {x["id"]: x["name"] for x in pl["shows"]}
-        ep = pick(pl, p, [e for e in pool if e["show"] in names], tried)
+        for q in p["next"]:
+            if q["id"] not in found and q["show"] in seen:
+                note_skip(pid, q, GONE)
+        ep = next((found[q["id"]] for q in p["next"] if q["id"] in found and q["id"] not in tried and q["show"] in names),
+                  None) or pick(pl, p, [e for e in found.values() if not e["note"] and e["show"] in names], tried)
         if not ep:
             log("No more episodes to choose from.")
             ended = not tried or bool(new)
@@ -861,9 +1012,8 @@ def next_due(pl, now):
 
 def begin(pl, p, now, fill):
     """Start a refresh: fill the empty places, or swap the usual number and fill any that are empty."""
-    space = MAX_CARD - sum(p["library"][i]["duration"] for i in p["card"])
-    free = max(pl["tracks"] - len(p["card"]), 0) if space > 45 * 60 else 0
-    p.update(started=True, due=last_due(pl, now) or p["due"], fill=fill, want=free if fill else max(free, pl["swap"]))
+    free = places(pl, p)
+    p.update(started=True, misses=0, due=last_due(pl, now) or p["due"], fill=fill, want=free if fill else max(free, pl["swap"]))
 
 
 def tick(pid, now):
@@ -888,6 +1038,14 @@ def work(now):
             trouble.append(e)
     if trouble:
         raise trouble[0]
+    if done:  # with time to spare, get the next refresh ready; it works without this too
+        try:
+            for pl in config()["playlists"]:
+                plan(pl["id"])
+            if prepare():
+                kick()  # one at a time, so anything asked for or due meanwhile goes first
+        except (OSError, ValueError, ET.ParseError) as e:
+            log(f"Next up can't be prepared yet ({type(e).__name__})")
     return done
 
 
@@ -968,6 +1126,8 @@ def check():
             print(f"  {n}. {e.get('name', e['show'])}: {e['title']} ({e['duration'] // 60} min)")
         if not p["card"]:
             print("  nothing on it yet")
+        for q in p["next"]:
+            print(f"  next up: {q['show']}: {q['title']}{'' if q.get('ready') else ' (ads not cut yet)'}")
     api("GET", "/content/mine")
     print("\nYoto: connected")
 

@@ -80,9 +80,20 @@ def change(pid, edit, republish=True):
         pl = find(m.config(), pid)
         p = m.on(s, pid)
         edit(p)
+        p.update(planned=0, misses=0)  # what comes next may depend on it
         s["kick"] += 1
         if republish and p["card"]:
             m.publish(s, pl, tries=2)
+
+
+def without(p, name, i):
+    p[name] = [q for q in p[name] if q["id"] != i]
+
+
+def give_up(pid, i):
+    """Stop cleaning an episode, if that is the one being cleaned."""
+    if m.NOW.get("id") == i and m.NOW.get("playlist") == pid:
+        m.cancel.set()
 
 
 # ------------------------------------------------------------------- state
@@ -92,17 +103,19 @@ def state(_=None):
     cards = []
     for pl in conf["playlists"]:
         p = m.on(s, pl["id"])
-        # What the next scheduled refresh takes off: one for each swap that has no empty place to use.
-        going = m.leaving(p)[:max(pl["swap"] - max(pl["tracks"] - len(p["card"]), 0), 0)] if pl["day"] != "never" else []
+        going, coming, names = m.going(pl, p), m.coming(pl, p), {x["id"]: x["name"] for x in pl["shows"]}
         episode = lambda i, e: {"id": i, "show": e["show"], "name": e.get("name", e["show"]), "title": e["title"]}
         cards.append({
             **pl, "title": p["title"], "linked": bool(p["card_id"]), "started": p["started"], "want": p["want"],
-            "next": m.next_due(pl, now) if p["started"] else "",
+            "next_at": m.next_due(pl, now) if p["started"] else "",
             "shows": [{a: x[a] for a in ("id", "name", "icon", "color")} for x in pl["shows"]],
             "card": [{**episode(i, p["library"][i]), "duration": p["library"][i]["duration"],
                       "added": p["library"][i].get("added", 0), "keep": i in p["keep"], "leaving": i in going}
                      for i in p["card"]],
-            "queue": p["queue"],
+            "queue": p["queue"], "coming": coming,
+            "next": [{"id": q["id"], "show": q["show"], "name": names.get(q["show"], q["show"]), "title": q["title"],
+                      "hand": bool(q.get("hand")), "ready": bool(q.get("ready")), "later": n >= coming}
+                     for n, q in enumerate(p["next"])],
             "skipped": sorted(({**episode(i, x), "why": x["why"], "t": x["t"], "unsure": x["unsure"]}
                                for i, x in p["skipped"].items() if x["t"] > time.time() - m.FORGIVE),
                               key=lambda x: -x["t"])[:20]})
@@ -175,7 +188,7 @@ def card_fill(b):
 def card_stop(b):
     change(b.get("card"), lambda p: p.update(want=0, fill=False), republish=False)
     queued = {q["id"] for q in m.on(m.load(), b["card"])["queue"]}
-    if m.NOW.get("playlist") == b["card"] and m.NOW.get("id") not in queued:
+    if m.NOW.get("playlist") == b["card"] and m.NOW.get("id") not in queued and not m.NOW.get("ahead"):
         m.cancel.set()
 
 
@@ -200,18 +213,19 @@ def episode_list(b):
     except (ET.ParseError, ValueError):
         raise Bad("MinusPod's feed for this show can't be read. Check the show in MinusPod.")
     p = m.on(m.load(), pl["id"])
-    queued = {q["id"] for q in p["queue"]}
+    queued, planned = {q["id"] for q in p["queue"]}, {q["id"] for q in p["next"]}
 
     def where(e):
         i = e["id"]
-        return ("card" if i in p["card"] else "queue" if i in queued else "blocked" if i in p["blocked"] else
+        return ("card" if i in p["card"] else "queue" if i in queued else "next" if i in planned else "blocked" if i in p["blocked"] else
                 "played" if i in p["used"] else "")
     return {"episodes": [{"id": e["id"], "title": e["title"], "pub": e["pub"], "length": e["length"], "note": e["note"],
                           "can": e["can"], "where": where(e), "used": p["used"].get(e["id"], {}).get("t", 0)}
                          for e in sorted(found, key=lambda e: -e["pub"])]}
 
 
-def episode_add(b):
+def picked(b, name, extra):
+    """Put an episode in "queue" (goes on now) or "next" (goes on at the next refresh)."""
     i, show, title = text(b, "id", 2000), text(b, "show", 300), text(b, "title", 1000)
     pl = find(m.config(), b.get("card"))
     show_of(pl, show)
@@ -219,25 +233,64 @@ def episode_add(b):
     def edit(p):
         if i in p["card"]:
             raise Bad("That episode is already on the card.")
-        if len(p["queue"]) >= 50:
+        if extra.get("out") and extra["out"] not in p["card"]:
+            raise Bad("The episode it replaces is already off the card.")
+        if extra.get("out") in p["keep"]:
+            raise Bad("The episode it replaces is a kept one. Stop keeping it first.")
+        if extra.get("out") and any(q.get("out") == extra["out"] and q["id"] != i for q in p["queue"]):
+            raise Bad("Another episode is already taking that one's place.")
+        old = next((q for q in p["queue"] + p["next"] if q["id"] == i), {})
+        without(p, "queue", i)
+        without(p, "next", i)
+        if len(p[name]) >= 50:
             raise Bad("There are already 50 episodes waiting.")
         p["blocked"].pop(i, None)
-        if all(q["id"] != i for q in p["queue"]):
-            p["queue"].append({"id": i, "show": show, "title": title})
+        p["passed"].pop(i, None)
+        p[name].append({"id": i, "show": show, "title": title, **extra, **({"ready": True} if old.get("ready") else {})})
+        p["next"].sort(key=lambda q: not q.get("hand"))  # those picked by hand go first
     change(pl["id"], edit, republish=False)
+
+
+def episode_add(b):
+    """Put it on now. out: the episode whose place it takes; without one, the oldest leaves if the card is full."""
+    out = text(b, "out", 2000, need=False)
+    picked(b, "queue", {"out": out} if out else {})
+
+
+def episode_next(b):
+    picked(b, "next", {"hand": True})
+
+
+def episode_pass(b):
+    """Take an episode out of "Next up". Another is picked instead, and not this one again for a while."""
+    i = text(b, "id", 2000)
+
+    def edit(p):
+        without(p, "next", i)
+        p["passed"][i] = time.time()
+    change(b.get("card"), edit, republish=False)
+    if m.NOW.get("ahead"):
+        give_up(b["card"], i)
 
 
 def episode_unqueue(b):
     i = text(b, "id", 2000)
-    change(b.get("card"), lambda p: p.update(queue=[q for q in p["queue"] if q["id"] != i]), republish=False)
-    if m.NOW.get("id") == i and m.NOW.get("playlist") == b["card"]:
-        m.cancel.set()
+    change(b.get("card"), lambda p: without(p, "queue", i), republish=False)
+    give_up(b["card"], i)
 
 
 def episode_skip(b):
     """Give up on the episode being cleaned."""
-    if m.NOW.get("id") == b.get("id"):
-        m.cancel.set()
+    pid, i = m.NOW.get("playlist"), text(b, "id", 2000)
+    if not pid or m.NOW.get("id") != i:
+        return
+
+    def edit(p):
+        if all(q["id"] != i for q in p["queue"]):  # an automatic pick: don't pick it again straight away
+            without(p, "next", i)
+            p["passed"][i] = time.time()
+    change(pid, edit, republish=False)
+    give_up(pid, i)
 
 
 def episode_remove(b):
@@ -269,6 +322,7 @@ def episode_block(b):
         p["blocked"].pop(i, None)
         if b.get("on"):
             p["blocked"][i] = text(b, "title", 1000)
+            without(p, "next", i)
     change(b.get("card"), edit, republish=False)
 
 
@@ -339,7 +393,8 @@ def show_add(b):
                     "color": min(m.COLORS, key=taken.count)}
         m.feeds([show], must=True, tries=2, timeout=90)  # MinusPod reads the whole feed first, so give it time
         pl["shows"].append(show)
-    m.kick()
+    # Pick again what comes next, so the new show can be part of it.
+    change(b["card"], lambda p: p.update(next=[q for q in p["next"] if q.get("hand")]), republish=False)
     return {"id": show["id"]}
 
 
@@ -371,7 +426,7 @@ def show_remove(b):
         pl["shows"].remove(show_of(pl, sid))
     if m.NOW.get("show") == sid and m.NOW.get("playlist") == b["card"]:
         m.cancel.set()
-    change(b["card"], lambda p: p.update(queue=[q for q in p["queue"] if q["show"] != sid]), republish=False)
+    change(b["card"], lambda p: p.update({k: [q for q in p[k] if q["show"] != sid] for k in ("queue", "next")}), republish=False)
 
 
 # ---------------------------------------------------------------- settings
@@ -484,8 +539,8 @@ def password_save(b):
 
 
 ACTIONS = {f.__name__: f for f in (
-    card_add, card_delete, card_save, card_fill, card_stop, card_order, episode_list, episode_add, episode_unqueue,
-    episode_skip, episode_remove, episode_keep, episode_block, show_search, show_add, show_save, show_remove,
+    card_add, card_delete, card_save, card_fill, card_stop, card_order, episode_list, episode_add, episode_next,
+    episode_pass, episode_unqueue, episode_skip, episode_remove, episode_keep, episode_block, show_search, show_add, show_save, show_remove,
     minuspod_connect, yoto_start, yoto_finish, ads_save, alerts_save, alerts_test, password_save, login)}
 
 

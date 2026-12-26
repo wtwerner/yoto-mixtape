@@ -116,6 +116,7 @@ function cardView(c) {
            list.length > 0 && c.swap > 0 && h("button", { "data-k": "swap", onclick: (e) => confirmSwap(e, c) }, `Swap ${c.swap} now`)])),
     (!ready || !c.shows.length) && setup(c),
     working(c),
+    nextUp(c),
     list.length > 0 && h("section", { class: "sheet" },
       h("h2", {}, "On the card"),
       h("ol", { class: "rows" }, list.map((e, n) => track(c, e, n, list)))),
@@ -139,9 +140,10 @@ function cardView(c) {
 
 function confirmSwap(ev, c) {
   const button = ev.currentTarget;
-  const going = c.card.filter((e) => e.leaving);
+  const going = c.card.filter((e) => e.leaving), next = c.next.slice(0, c.swap);
   ask(`Swap ${c.swap} now?`, [
-    "New episodes are cleaned one at a time, so this can take a few hours. ",
+    next.length > 0 && `These go on: ${next.map((e) => e.title).join("; ")}. `,
+    c.next.filter((e) => e.ready).length < c.swap && "Episodes are cleaned one at a time, so this can take a few hours. ",
     going.length > 0 && `These come off as the new ones arrive: ${going.map((e) => e.title).join("; ")}.`],
     [["Swap them", () => act(button, "card_fill", { card: c.id, how: "swap" }, "Started")]]);
 }
@@ -168,12 +170,61 @@ function working(c) {
     h("ul", { class: "rows" },
       now.id && h("li", {}, icon(mine ? showOf(c, now.show) : null),
         h("div", {}, h("div", { class: "title" }, now.title),
-          h("div", { class: "soft small" }, (mine ? "" : "For another card. ") + (minutes < 1 ? "Just started" : `${long(minutes * 60)} so far`))),
+          h("div", { class: "soft small" }, (mine ? "" : "For another card. ") + (now.ahead ? "Ahead of time, for Next up. " : "") + (minutes < 1 ? "Just started" : `${long(minutes * 60)} so far`))),
         h("div", { class: "actions" }, h("button", { "data-k": "skip", onclick: (e) => act(e.currentTarget, "episode_skip", { id: now.id }, "Skipping it") }, "Skip"))),
       rest.map((q) => h("li", {}, icon(showOf(c, q.show)),
         h("div", {}, h("div", { class: "title" }, q.title), h("div", { class: "soft small" }, "Waiting its turn")),
         h("div", { class: "actions" }, h("button", { "data-k": "unq" + q.id,
           onclick: (e) => act(e.currentTarget, "episode_unqueue", { card: c.id, id: q.id }, "Taken back") }, "Take back"))))));
+}
+
+function nextUp(c) {
+  if (!c.next.length && !(c.started && c.shows.length)) return null;
+  const { now } = ui.state, planned = c.next.some((e) => !e.later);
+  return h("section", { class: "sheet" },
+    h("h2", {}, "Next up"),
+    h("p", { class: "soft" }, planned ? `Goes on the card ${day(c)} after ${clock(c.hour)}.`
+      : c.coming > 0 ? (c.want ? "Picked once the card is done changing." : "Picking episodes…")
+      : c.day === "never" || !c.swap ? "Line up episodes here, then swap them in when you like."
+      : "Nothing can come off the card, because every episode on it is kept."),
+    c.next.length > 0 && h("ul", { class: "rows" }, c.next.map((e) => h("li", {}, icon(showOf(c, e.show)),
+      h("div", {}, h("div", { class: "title" }, e.title),
+        h("div", { class: "soft small" }, [e.name, e.hand && "your pick",
+          e.ready ? "ads cut" : now.id === e.id && now.ahead ? "cutting the ads now" : "ads not cut yet",
+          e.later && c.coming > 0 && "waits for a later change"].filter(Boolean).join(", "))),
+      h("div", { class: "actions" },
+        c.card.length > 0 && h("button", { "data-k": "now" + e.id, onclick: () => swapOne(c, e.id, "") }, "Swap in now"),
+        h("button", { class: "quiet", "data-k": "pass" + e.id, "aria-label": `Remove ${e.title} from Next up`,
+          onclick: (ev) => act(ev.currentTarget, "episode_pass", { card: c.id, id: e.id },
+            e.later || c.coming < 1 ? "Removed" : "Removed. Another one will be picked.") }, "Remove"))))),
+    h("div", { class: "actions" }, h("a", { class: "button", href: "#shows" }, "Choose episodes")));
+}
+
+const day = (c) => c.next_at ? new Date(c.next_at).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }) : "";
+
+// Swap one episode for another now, starting from either of them.
+function swapOne(c, on, off) {
+  const free = c.tracks - c.card.length, open = c.card.filter((e) => !e.keep && !c.queue.some((q) => q.out === e.id));
+  const oldest = [...open].sort((a, b) => a.added - b.added)[0];
+  const list = (label, items, value) => {
+    const el = h("select", {}, items.map(([v, t]) => h("option", { value: v }, t)));
+    el.value = value;
+    return [el, h("label", {}, label, el)];
+  };
+  const name = (e) => [e.id, `${e.title} (${e.name})`];
+  const [a, first] = list("Goes on", c.next.map(name), on || c.next[0].id);
+  const [b, second] = list("Comes off", [...(free > 0 || !open.length ? [["", free > 0 ? "Nothing, there is an empty place" : "Nothing can come off"]] : []), ...open.map(name)],
+    off || (free > 0 || !oldest ? "" : oldest.id));
+  const d = $("dialog");
+  d.replaceChildren(h("h2", {}, "Swap an episode"), h("form", { class: "stack", onsubmit: async (ev) => {
+    ev.preventDefault();
+    const e = c.next.find((x) => x.id === a.value);
+    if (await act(ev.currentTarget, "episode_add", { card: c.id, id: e.id, show: e.show, title: e.title, out: b.value },
+      e.ready ? "Swapping. It takes a minute or two." : "It goes on once its ads are cut.")) d.close();
+  } }, first, second,
+    h("button", { type: "submit", class: "main", disabled: !b.value && free < 1 }, "Swap now"),
+    h("button", { type: "button", class: "quiet", onclick: () => d.close() }, "Cancel")));
+  d.showModal();
 }
 
 function track(c, e, n, list) {
@@ -188,11 +239,12 @@ function track(c, e, n, list) {
   const next = c.day === "daily" ? "next" : c.day === "never" ? "" : DAY[c.day];
   return h("li", {}, icon(showOf(c, e.show)),
     h("div", {}, h("div", { class: "title" }, e.title),
-      h("div", { class: "soft small" }, `${e.name}, ${long(e.duration)} `, e.leaving && c.next &&
+      h("div", { class: "soft small" }, `${e.name}, ${long(e.duration)} `, e.leaving && c.next_at &&
         h("span", { class: "tag" }, `Leaves ${next}`))),
     h("div", { class: "actions" },
       h("button", { "data-k": "keep" + e.id, "aria-pressed": String(e.keep), title: "A kept episode is never swapped out",
         onclick: (ev) => act(ev.currentTarget, "episode_keep", { card: c.id, id: e.id, on: !e.keep }) }, e.keep ? "Kept" : "Keep"),
+      c.next.length > 0 && !e.keep && h("button", { class: "quiet", "data-k": "swap" + e.id, onclick: () => swapOne(c, "", e.id) }, "Swap"),
       h("button", { class: "quiet square", "data-k": "up" + e.id, disabled: n === 0, "aria-label": `Move ${e.title} up`, onclick: move(-1) }, "↑"),
       h("button", { class: "quiet square", "data-k": "down" + e.id, disabled: n === list.length - 1, "aria-label": `Move ${e.title} down`, onclick: move(1) }, "↓"),
       h("button", { class: "quiet", "data-k": "off" + e.id, onclick: (ev) => remove(ev.currentTarget, c, e) }, "Remove")));
@@ -301,16 +353,18 @@ function episodesOf(c, x) {
     if (await act(ev.currentTarget, action, { card: c.id, id: e.id, title: e.title, show: x.id, ...body }, done)) await fetchEpisodes(c, x);
   };
   const row = (e) => {
-    const now = { card: "On the card", queue: "Waiting to be added", blocked: "Never picked", played: `Was on the card ${date(e.used)}` }[e.where];
+    const now = { card: "On the card", queue: "Waiting to be added", next: "In Next up", blocked: "Never picked", played: `Was on the card ${date(e.used)}` }[e.where];
     return h("li", { class: "plain" },
       h("div", {}, h("div", { class: "title" }, e.title),
         h("div", { class: "soft small" }, [e.pub && date(e.pub), e.length && long(e.length)].filter(Boolean).join(", "),
           now && ". " + now, e.note && ". " + e.note)),
       h("div", { class: "actions" },
         e.can && (e.where === "" || e.where === "played") && [
-          h("button", { "data-k": "ep" + e.id, onclick: go(e, "episode_add", {}, "Added. It goes on the card once its ads are cut.") }, "Add to card"),
+          h("button", { "data-k": "nx" + e.id, onclick: go(e, "episode_next", {}, "It's in Next up") }, "Next up"),
+          h("button", { "data-k": "ep" + e.id, onclick: go(e, "episode_add", {}, "Added. It goes on the card once its ads are cut.") }, "Add now"),
           h("button", { class: "quiet", "data-k": "no" + e.id, onclick: go(e, "episode_block", { on: true }, "It won't be picked") }, "Never pick")],
         e.where === "blocked" && h("button", { "data-k": "ok" + e.id, onclick: go(e, "episode_block", { on: false }, "It can be picked again") }, "Allow again"),
+        e.where === "next" && h("button", { "data-k": "pa" + e.id, onclick: go(e, "episode_pass", {}, "Out of Next up") }, "Remove from Next up"),
         e.where === "queue" && h("button", { "data-k": "tb" + e.id, onclick: go(e, "episode_unqueue", {}, "Taken back") }, "Take back")));
   };
   return h("div", {},

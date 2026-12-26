@@ -2,12 +2,12 @@
 
 Keeps a Yoto Make Your Own card stocked with podcast episodes, with the ads cut out. You link the card once; after that its episodes change by themselves, on the schedule you choose.
 
-![The Card page: the episodes on the card, how full it is, and which ones leave next](docs/card.png)
+![The Card page: how full the card is, which episodes go on next, and the ones on it now](docs/card.png)
 
 You manage it in a web page on your own network:
 
-- **Card:** see what's on it, reorder, remove, or keep a favourite for good.
-- **Shows:** search for podcasts or paste an RSS link, and add single episodes by hand.
+- **Card:** see what's on it and what goes on next. Reorder, remove, swap one episode for another, or keep a favourite for good.
+- **Shows:** search for podcasts or paste an RSS link, and pick single episodes, for now or for the next change.
 - **Settings:** how many episodes, how often they change, sign-ins, alerts and a password. You can run more than one card.
 
 [MinusPod](https://github.com/ttlequals0/MinusPod) transcribes each episode and cuts the ads. Mixtape picks the episodes, checks the result, uploads it to your Yoto library and updates the playlist. An episode that may still have an ad in it is left out, not played.
@@ -57,8 +57,9 @@ Mixtape needs Python 3.10 or later on macOS or Linux, and nothing else:
 ## How it picks
 
 - New releases first, then episodes that haven't been on the card, balanced across the shows. An "encore" counts as the episode it repeats. Trailers and episodes under 4 or over 60 minutes are left alone.
+- The next change is picked ahead of time and listed under "Next up", with its ads already cut. Your own picks go first. Remove one and another is picked; if a new release comes out before the change, it takes the place of an older pick.
 - The episodes that have been on longest come off first. Kept ones stay.
-- An episode MinusPod isn't sure about is listed under "Left out lately" with the reason. Review it in MinusPod, then press Try again.
+- An episode MinusPod isn't sure about is replaced by another and listed under "Left out lately" with the reason. Review it in MinusPod, then press Try again.
 - Each episode keeps its own identity when the list changes, so the player should resume where it stopped.
 - The name, cover picture and playback options you set in the Yoto app are kept.
 
