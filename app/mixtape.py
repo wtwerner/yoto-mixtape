@@ -392,11 +392,11 @@ def episodes(show_id, feed, every=False):
             continue
         length, note, can = seconds(it.findtext(ITUNES + "duration")), "", True
         if SKIP.search(title) or (it.findtext(ITUNES + "episodeType") or "full").strip().lower() == "trailer":
-            note = "Looks like a trailer, so it is never picked automatically"
+            note = "Trailer"
         elif length > MAX_TRACK:
-            note, can = "Longer than Yoto's 60 minute limit", False
+            note, can = "Over 60 min, too long for Yoto", False
         elif length and length < MIN_TRACK:
-            note = "Under 4 minutes, so it is never picked automatically"
+            note = "Under 4 min"
         if note and not every:
             continue
         try:
@@ -451,12 +451,12 @@ def inspect(ep):
     """MinusPod publishes an episode even when it left a possible ad in for someone to review. Catch those."""
     d, allow = details(ep), config()["allow_unsure"]
     if d.get("processedMode") not in (None, "standard"):
-        raise Skip(f"MinusPod processed it as \"{d['processedMode']}\", so ads were not cut")
+        raise Skip(f"ads not removed (MinusPod mode: {d['processedMode']})")
     held = len(d.get("pendingReviewMarkers") or [])
     if held and not allow:
-        raise Unsure(f"{held} possible ad{'s' * (held > 1)} left in for you to review in MinusPod")
+        raise Unsure(f"{held} possible ad{'s' * (held > 1)} left in")
     if (d.get("partialDetection") or d.get("incompleteCoverage")) and not allow:
-        raise Unsure("MinusPod could not check all of it for ads")
+        raise Unsure("not fully checked for ads")
 
 
 # MinusPod's stages: what the page calls them, and where each starts and ends as a share of the whole run.
@@ -554,7 +554,7 @@ def download(ep, path):
             if "cannot start episode processing" in body:
                 raise Stop("Turn on Authenticated feeds in MinusPod (Settings > Data and security > Security).")
             if 300 <= e.code < 400:
-                raise Skip("MinusPod offered the original with ads")
+                raise Skip("ads not removed")
             if e.code == 410:
                 raise Skip("MinusPod gave up on it: " + str(details(ep).get("error") or "no reason given")[:200], 3)
             if e.code not in (429, 502, 503, 504):
@@ -564,7 +564,7 @@ def download(ep, path):
         except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
             pass  # MinusPod is restarting or busy; the deadline still applies
         if time.time() + pause > deadline:
-            raise Skip("MinusPod did not finish in time")
+            raise Skip("took too long")
         if not said:
             log("  waiting for MinusPod to clean it")
             said = True
@@ -808,7 +808,7 @@ def fetch(pl, ep, ahead=False):
     if not info["duration"]:
         raise Skip("Yoto did not report how long it is")
     if info["duration"] > MAX_TRACK:
-        raise Skip("longer than Yoto's 60 minute limit", 3)
+        raise Skip("over 60 min, too long for Yoto", 3)
     return info
 
 
@@ -972,7 +972,7 @@ def work_queue():
                 except (ET.ParseError, ValueError, OSError) as e:
                     raise Skip(f"its feed could not be read ({type(e).__name__})", 0)
                 if place(pl["id"], found, fetch(pl, found), auto=False) == "full":
-                    why = "everything on the card is kept, so there was no room"
+                    why = "no room, every episode is kept"
                     note_skip(pl["id"], ep, why)
             except Cancelled:
                 log("  skipped by hand")
