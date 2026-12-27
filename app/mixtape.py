@@ -12,8 +12,10 @@ You manage it in the browser (web.py). Python standard library only.
   mixtape.py reset-password   remove the web page's password
 """
 import base64, collections, contextlib, datetime as dt, email.utils, fcntl, hashlib, http.client, json, os, random, re
-import secrets, signal, statistics, struct, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zlib
+import secrets, signal, statistics, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
+
+import pictures
 
 env = os.environ.get
 DATA = env("DATA_DIR", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
@@ -611,67 +613,13 @@ def upload(path, sha, length):
     raise Skip("Yoto did not finish converting it")
 
 
-FONT = {k: v for k, v in (line.split(" ", 1) for line in """\
-? 01110 10001 00001 00110 00100 00000 00100
-! 00100 00100 00100 00100 00100 00000 00100
-0 01110 10001 10011 10101 11001 10001 01110
-1 00100 01100 00100 00100 00100 00100 01110
-2 01110 10001 00001 00010 00100 01000 11111
-3 11110 00001 00001 01110 00001 00001 11110
-4 00010 00110 01010 10010 11111 00010 00010
-5 11111 10000 11110 00001 00001 10001 01110
-6 01110 10000 10000 11110 10001 10001 01110
-7 11111 00001 00010 00100 01000 01000 01000
-8 01110 10001 10001 01110 10001 10001 01110
-9 01110 10001 10001 01111 00001 00001 01110
-A 01110 10001 10001 11111 10001 10001 10001
-B 11110 10001 10001 11110 10001 10001 11110
-C 01110 10001 10000 10000 10000 10001 01110
-D 11110 10001 10001 10001 10001 10001 11110
-E 11111 10000 10000 11110 10000 10000 11111
-F 11111 10000 10000 11110 10000 10000 10000
-G 01110 10001 10000 10111 10001 10001 01110
-H 10001 10001 10001 11111 10001 10001 10001
-I 01110 00100 00100 00100 00100 00100 01110
-J 00111 00010 00010 00010 00010 10010 01100
-K 10001 10010 10100 11000 10100 10010 10001
-L 10000 10000 10000 10000 10000 10000 11111
-M 10001 11011 10101 10101 10001 10001 10001
-N 10001 11001 10101 10011 10001 10001 10001
-O 01110 10001 10001 10001 10001 10001 01110
-P 11110 10001 10001 11110 10000 10000 10000
-Q 01110 10001 10001 10001 10101 10010 01101
-R 11110 10001 10001 11110 10100 10010 10001
-S 01111 10000 10000 01110 00001 00001 11110
-T 11111 00100 00100 00100 00100 00100 00100
-U 10001 10001 10001 10001 10001 10001 01110
-V 10001 10001 10001 10001 10001 01010 00100
-W 10001 10001 10001 10101 10101 11011 10001
-X 10001 10001 01010 00100 01010 10001 10001
-Y 10001 10001 01010 00100 00100 00100 00100
-Z 11111 00001 00010 00100 01000 10000 11111""".splitlines())}
-
-
-def icon_png(glyph, color):
-    """A 16x16 coloured disc with a letter, so a child can tell the shows apart."""
-    rgb = bytes(int(color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) + b"\xff"
-    px = [[rgb if (x - 7.5) ** 2 + (y - 7.5) ** 2 <= 62 else bytes(4) for x in range(16)] for y in range(16)]
-    for y, row in enumerate(FONT.get(glyph.upper(), FONT["?"]).split()):
-        for x, bit in enumerate(row):
-            if bit == "1":
-                px[y + 4][x + 5] = b"\xff\xff\xff\xff"
-    rows = b"".join(b"\0" + b"".join(r) for r in px)
-    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
-    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 6, 0, 0, 0))
-            + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
-
-
 def icon(s, show, tries=6):
-    key = f"{show['id']}|{show['icon']}|{show['color']}"
+    image = pictures.picture(show["icon"], show["color"])
+    key = hashlib.sha256(image).hexdigest()[:16]  # by its looks, so a redrawn picture is sent again
     if key not in s["icons"]:
         try:
             r = api("POST", "/media/displayIcons/user/me/upload?autoConvert=true&filename=" + slug(show["id"]),
-                    raw=icon_png(show["icon"], show["color"]), ctype="image/png", tries=tries)
+                    raw=image, ctype="image/png", tries=tries)
             s["icons"][key] = "yoto:#" + r.get("displayIcon", r)["mediaId"]
         except (urllib.error.URLError, KeyError, ValueError) as e:
             log(f"  icon for {show['name']} not added: {e}")

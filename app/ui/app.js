@@ -353,7 +353,7 @@ async function search(ev) {
 function result(c, r) {
   const about = [r.by, r.count && plural(r.count, "episode"), r.minutes && `about ${r.minutes} min`].filter(Boolean).join(" · ");
   return h("li", {},
-    /^https:/.test(r.art || "") ? h("img", { class: "art", src: r.art, alt: "", width: 32, height: 32, loading: "lazy" }) : icon({ icon: r.name[0] || "?", color: "#565d82" }),
+    /^https:/.test(r.art || "") ? h("img", { class: "art", src: r.art, alt: "", width: 32, height: 32, loading: "lazy" }) : icon({ icon: "mic", color: "#565d82" }),
     h("div", {}, h("div", { class: "title" }, r.name), h("div", { class: "soft small" }, about, " ", r.explicit && h("span", { class: "tag" }, "Explicit"))),
     h("div", { class: "actions" }, h("button", { "data-k": "add" + r.rss, onclick: async (e) => {
       const out = await act(e.currentTarget, "show_add", { card: c.id, rss: r.rss, name: r.name }, "Show added");
@@ -416,7 +416,12 @@ function episodesOf(c, x) {
 
 function look(c, x) {
   const preview = icon(x, { class: "icon", width: 64, height: 64 });
-  const redraw = (f) => { preview.src = icon({ icon: f.icon.value.toUpperCase() || "?", color: f.color.value }).src; };
+  const drawn = (name, color) => `url("${icon({ icon: name, color }).src}")`;
+  const redraw = (f) => {
+    preview.src = icon({ icon: f.icon.value, color: f.color.value }).src;
+    for (const r of f.icon) r.style.setProperty("background-image", drawn(r.value, f.color.value));
+  };
+  const pictures = ui.state.pictures.includes(x.icon) ? ui.state.pictures : [x.icon, ...ui.state.pictures];
   const colors = ui.state.colors.includes(x.color) ? ui.state.colors : [x.color, ...ui.state.colors];
   return h("details", { open: ui.lookOpen === x.id, ontoggle: (e) => { ui.lookOpen = e.currentTarget.open ? x.id : ""; } },
     h("summary", {}, "Edit show"),
@@ -427,8 +432,10 @@ function look(c, x) {
     } },
       h("div", { class: "pair" },
         h("label", {}, "Name", h("input", { name: "name", value: x.name, required: true, maxlength: 100 })),
-        h("label", {}, "Icon letter", h("input", { name: "icon", value: x.icon, required: true, maxlength: 1, autocomplete: "off" }))),
-      preview,
+        preview),
+      h("fieldset", { class: "swatches" }, h("legend", {}, "Picture"), pictures.map((v) =>
+        h("label", {}, h("input", { type: "radio", name: "icon", value: v, checked: v === x.icon, "aria-label": v, title: v,
+          style: { "background-image": drawn(v, x.color) } })))),
       h("fieldset", { class: "swatches" }, h("legend", {}, "Colour"), colors.map((v) =>
         h("label", {}, h("input", { type: "radio", name: "color", value: v, checked: v === x.color, "aria-label": v, style: { "--c": v } })))),
       h("div", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Save show"),

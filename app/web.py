@@ -1,6 +1,7 @@
 """The web page behind Yoto Mixtape: a small JSON API and three static files.
 
 GET  /api/state       everything the page shows
+GET  /api/summary     a few numbers for a dashboard such as Homepage
 POST /api/<action>    one function below per action, JSON in and out
 
 Keys and sign-ins go in but never come back out; the page only learns whether they are set.
@@ -9,7 +10,7 @@ Feed links hold a key too, so episodes are sent without them.
 import datetime as dt, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, threading, time
 import urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
-import mixtape as m
+import mixtape as m, pictures
 
 HOST = m.env("HOST", "127.0.0.1")
 PORT = int(m.env("PORT", "8787"))    # 8787 lets the Yoto sign-in finish by itself when the browser is on this machine
@@ -130,13 +131,26 @@ def state(_=None):
                               key=lambda x: -x["t"])[:20]})
     work = job(m.NOW)
     return {"cards": cards, "now": work, "beside": job(m.BESIDE) if m.BESIDE.get("id") != work.get("id") else {}, "problem": m.TROUBLE["problem"], "max_card": m.MAX_CARD,
-            "colors": m.COLORS, "glyphs": "".join(m.FONT), "time": now.isoformat(timespec="minutes"),
+            "colors": m.COLORS, "pictures": list(pictures.PICTURES), "time": now.isoformat(timespec="minutes"),
             "ready": {"minuspod": bool(k["minuspod_token"]), "yoto": bool(k["tokens"].get("refresh_token"))},
             "settings": {"minuspod_url": conf["minuspod_url"], "minuspod_web": conf["minuspod_web"],
                          "allow_unsure": conf["allow_unsure"], "max_wait": conf["max_wait"],
                          "client_id": k["client_id"], "redirect": m.REDIRECT, "discord": bool(k["discord_webhook"]),
                          "healthcheck": bool(k["healthcheck_url"]), "password": bool(k["password"])},
             "log": list(m.LOG)[-80:]}
+
+
+def summary():
+    now, conf, s, k = dt.datetime.now(), m.config(), m.load(), m.keys()
+    on = [(pl, m.on(s, pl["id"])) for pl in conf["playlists"]]
+    due = min((d for pl, p in on if p["started"] and (d := m.next_due(pl, now))), default="")
+    day = dt.datetime.fromisoformat(due) if due else None
+    seconds = sum(p["library"][i]["duration"] for _, p in on for i in p["card"])
+    stage = m.NOW.get("stage")
+    return {"episodes": sum(len(p["card"]) for _, p in on), "hours": round(seconds / 3600, 1),
+            "next": f"{day:%b} {day.day}" if day else "Not set",
+            "status": "Problem" if m.TROUBLE["problem"] or not (k["minuspod_token"] and k["tokens"].get("refresh_token"))
+            else "Removing ads" if stage == "cleaning" else "Sending" if stage else "Up to date"}
 
 
 # ------------------------------------------------------------------- cards
@@ -398,8 +412,7 @@ def show_add(b):
                 n += 1
                 feed = f"{m.slug(sid)}-{n}"
             taken = [x["color"] for x in pl["shows"]]
-            glyph = next((c for c in name.upper() if c.isalnum() and c in m.FONT), "?")
-            show = {"id": sid, "name": name, "feed": there or feed, "rss": found["rss"], "icon": glyph,
+            show = {"id": sid, "name": name, "feed": there or feed, "rss": found["rss"], "icon": pictures.suggest(name, [x["icon"] for x in pl["shows"]]),
                     "color": min(m.COLORS, key=taken.count)}
         m.feeds([show], must=True, tries=2, timeout=90)  # MinusPod reads the whole feed first, so give it time
         pl["shows"].append(show)
@@ -409,9 +422,9 @@ def show_add(b):
 
 
 def show_save(b):
-    name, glyph, color = text(b, "name", 100), text(b, "icon", 1).upper(), text(b, "color", 7).lower()
-    if glyph not in m.FONT:
-        raise Bad("The icon can be a letter from A to Z, a number, ? or !")
+    name, glyph, color = text(b, "name", 100), text(b, "icon", 20), text(b, "color", 7).lower()
+    if glyph not in pictures.PICTURES and glyph not in pictures.LETTERS:
+        raise Bad("Choose a picture.")
     if not re.fullmatch(r"#[0-9a-f]{6}", color):
         raise Bad("Choose a colour.")
     sid = b.get("show")
@@ -600,7 +613,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             c = "#" + q.get("c", "")
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", c):
                 c = "#888888"
-            return self.send(200, m.icon_png(q.get("g", "?")[:1] or "?", c), "image/png", Cache_Control="max-age=86400")
+            return self.send(200, pictures.picture(q.get("g", "?"), c), "image/png", Cache_Control="max-age=86400")
+        if path in ("/logo.png", "/touch.png"):  # for the browser tab and Docker, and for a phone's home screen
+            return self.send(200, pictures.logo("#1f2547" if path == "/touch.png" else None), "image/png", Cache_Control="max-age=86400")
+        if path == "/api/summary":  # for a dashboard, which can't sign in: numbers only, no names
+            return self.send(200, summary())
         if path == "/callback":  # Yoto's sign-in lands here when the browser is on this machine; its state code proves it's ours
             try:
                 m.yoto_finish(self.path)

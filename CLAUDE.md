@@ -20,6 +20,8 @@ Podcast RSS -> MinusPod (transcribes, cuts ads) -> `app/mixtape.py` (picks, chec
 - Auto-process stays off in MinusPod, so only picked episodes cost anything.
 - Secrets go into the page but never come out, and that includes feed links, which contain a key. A saved token is never sent to a new address.
 - Words on the page: as few as possible, for a parent, not a developer. Short facts joined by " · ", a symbol where it is clear (✓ ★ ✕, with an `aria-label`), and one term for each thing: Removing ads, Ready, Waiting, Next up.
+- Shows are told apart by picture first, colour second (`pictures.py`): a child can't read letters, and two shows often share one. A new show never gets a picture already on the card. Pictures reach Yoto by the hash of their pixels, so a redrawn one is sent again.
+- `/api/summary` works without the password, so it only ever holds counts, a date and a status.
 - The page shows feed text as text, never HTML. Keep the CSP, the `X-Mixtape` header check and the host check.
 - Standard library and plain JavaScript only: no dependencies, no build step.
 - MinusPod's image is pinned. Before bumping it, check the fields used in `feeds()`, `inspect()` and `watch()`, and the times in `STAGES`.

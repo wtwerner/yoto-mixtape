@@ -3,6 +3,7 @@ import http.client, json, re, time, unittest, urllib.parse
 from unittest import mock
 
 from fakes import BASE, Case, at, m, web
+import pictures
 
 
 class Web(Case):
@@ -220,16 +221,16 @@ class Shows(Web):
         self.fill()
         self.do("show_add", card="main", rss=f"{BASE}/rss/new", name="Zed Show")
         x = m.playlist("main")["shows"][-1]
-        self.assertEqual((x["id"], x["feed"], x["icon"]), ("Zed Show", "zed-show", "Z"))
+        self.assertEqual((x["id"], x["feed"], x["icon"]), ("Zed Show", "zed-show", "star"))
         self.assertIn("zed-show", self.W.feeds)
         self.assertIn("already", self.do("show_add", 400, card="main", rss=f"{BASE}/rss/new/")["error"])
         self.do("show_add", card="main", rss=f"{BASE}/rss/other", name="Zed Show")  # another podcast by that name
         self.assertEqual(m.playlist("main")["shows"][-1]["id"], "Zed Show 2")
         keys, icons = sorted(self.keys().values()), self.W.icons
-        self.do("show_save", card="main", show="A", name="Alpha", icon="x", color="#00ff00")
+        self.do("show_save", card="main", show="A", name="Alpha", icon="rocket", color="#00ff00")
         self.assertTrue(any(t.startswith("Alpha: ") for t in self.titles()))
         self.assertEqual((sorted(self.keys().values()), self.W.icons), (keys, icons + 1))  # same places, new look
-        for bad in ({"icon": "é"}, {"color": "red"}, {"name": ""}, {"show": "nope"}):
+        for bad in ({"icon": "é"}, {"icon": "ab"}, {"color": "red"}, {"name": ""}, {"show": "nope"}):
             self.do("show_save", 400, **{**dict(card="main", show="A", name="A", icon="A", color="#00ff00"), **bad})
         self.do("show_remove", card="main", show="A")
         self.assertNotIn("A", [x["id"] for x in self.on()["shows"]])
@@ -321,17 +322,44 @@ class Settings(Web):
             self.assertEqual((host, self.http("GET", "/api/state", Host=host).status), (host, code))
             self.assertEqual((host, post(X_Mixtape="1", Host=host)), (host, code))
 
+    def test_summary_for_a_dashboard(self):
+        self.fill()
+        with m.editing("secrets") as k: k.update(password="set")
+        look = lambda: json.loads(self.http("GET", "/api/summary").body)
+        self.assertEqual({k: look()[k] for k in ("episodes", "status")}, {"episodes": 8, "status": "Up to date"})
+        m.NOW["stage"] = "cleaning"
+        self.assertEqual(look()["status"], "Removing ads")
+        m.TROUBLE["problem"] = "x"
+        self.assertEqual((look()["status"], set(look())), ("Problem", {"episodes", "hours", "next", "status"}))  # no names
+
     def test_odd_requests(self):
         for path in ("/../mixtape.py", "/app.js/../../mixtape.py", "/data/secrets.json", "/nope"):
             self.assertEqual(self.http("GET", path).status, 404)
         self.assertEqual(self.http("GET", "/healthz", Host="anything.example").status, 200)
         r = self.http("GET", "/")
         self.assertIn("default-src 'none'", r.getheader("Content-Security-Policy"))
-        for q in ("g=B&c=e8772e", "g=&c=zzz", "", "g=%F0%9F%8E%A7&c=123456"):
+        for q in ("g=B&c=e8772e", "g=&c=zzz", "", "g=%F0%9F%8E%A7&c=123456", "g=rocket&c=123456"):
             self.assertTrue(self.http("GET", "/icon.png?" + q).body.startswith(b"\x89PNG"))
+        for path in ("/logo.png", "/touch.png"):
+            self.assertTrue(self.http("GET", path).body.startswith(b"\x89PNG"))
         for body, code in (("[1]", 400), ("{", 400), ("x" * 200_001, 413)):
             self.assertEqual(self.http("POST", "/api/card_stop", body, X_Mixtape="1").status, code)
         self.assertEqual(self.http("POST", "/api/serve", "{}", X_Mixtape="1").status, 404)
+
+class Pictures(unittest.TestCase):
+    def test_every_picture_fits_and_differs(self):
+        for name, rows in pictures.PICTURES.items():
+            self.assertTrue(len(rows) <= 14 and {len(r) for r in rows} == {len(rows[0])} and len(rows[0]) <= 14, name)
+            self.assertLessEqual(set("".join(rows)), set("#o."), name)
+        drawn = {pictures.picture(x, "#2f7de1") for x in [*pictures.PICTURES, *pictures.LETTERS]}
+        self.assertEqual(len(drawn), len(pictures.PICTURES) + len(pictures.LETTERS))
+
+    def test_a_new_show_gets_one_that_fits_and_is_free(self):
+        for name, taken, want in (("But Why: A Podcast for Curious Kids", [], "question"), ("Story Pirates", [], "ship"),
+                                  ("Brains On!", [], "brain"), ("Brains On!", ["brain"], "star"), ("Zed", ["star"], "mic"),
+                                  ("Zed", list(pictures.PICTURES), "star")):
+            self.assertEqual((name, pictures.suggest(name, taken)), (name, want))
+
 
 
 if __name__ == "__main__":

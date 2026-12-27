@@ -7,7 +7,7 @@ Keeps a Yoto Make Your Own card stocked with podcast episodes, with the ads cut 
 You manage it in a web page on your own network:
 
 - **Card:** see what's on it and what goes on next. Reorder, remove, swap one episode for another, or keep a favourite for good.
-- **Shows:** search for podcasts or paste an RSS link, and pick single episodes, for now or for the next change.
+- **Shows:** search for podcasts or paste an RSS link, and pick single episodes, for now or for the next change. Each show has its own picture, which also appears on the player.
 - **Settings:** how many episodes, how often they change, sign-ins, alerts and a password. You can run more than one card.
 
 [MinusPod](https://github.com/ttlequals0/MinusPod) transcribes each episode and cuts the ads. Mixtape picks the episodes, checks the result, uploads it to your Yoto library and updates the playlist. An episode that may still have an ad in it is left out, not played.
@@ -48,6 +48,8 @@ Set `BIND=0.0.0.0` in `.env` to open the pages to your network, and `MINUSPOD_BA
 
 Mixtape only answers to IP addresses and local names (`tower`, `tower.local`, `*.ts.net` and the like). For any other name, such as one from a reverse proxy, add it to `ALLOWED_HOSTS`.
 
+For a dashboard such as Homepage, `/api/summary` gives the number of episodes and hours on the cards, the next change and the status. It needs no password, and holds no names.
+
 ### Without Docker
 
 Mixtape needs Python 3.10 or later on macOS or Linux, and nothing else:
@@ -85,7 +87,7 @@ Mixtape is made for a trusted home network. The password keeps family and guests
 
 ## Development
 
-`app/mixtape.py` does the work, `app/web.py` is the API, and `app/ui/` is the page. There are no dependencies and no build step. The tests run against fake Yoto and MinusPod servers:
+`app/mixtape.py` does the work, `app/web.py` is the API, `app/pictures.py` draws the icons, and `app/ui/` is the page. There are no dependencies and no build step. The tests run against fake Yoto and MinusPod servers:
 
     python3 -W ignore -m unittest discover -s tests
 
