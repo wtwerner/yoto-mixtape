@@ -34,6 +34,7 @@ MAX_FEED = 40_000_000
 MAX_COVER = 20_000_000
 LIBRARY = {"t": 0, "icons": {}, "dots": {}}           # Yoto's own pictures
 FORGIVE = 14 * 86400                          # a failed episode gets another chance after this
+KEEP_DAYS = 30                                 # MinusPod keeps an episode this long, to be checked or put on later
 REPLAN = 6 * 3600                             # how often to look for new releases to put in "Next up"
 MISSES = 6                                    # planned episodes that may fail before the rest wait for their turn
 SKIP = re.compile(r"\b(trailer|promo|coming soon|introducing|sneak peek|announcement)\b", re.I)
@@ -56,6 +57,10 @@ class Skip(Exception):
 
 class Unsure(Exception):
     """MinusPod thinks an ad may still be in there. Not the episode's fault; look again in a few days."""
+
+
+class Busy(Exception):
+    """MinusPod has started on the episode again, so what it has now is about to change."""
 
 
 class Canceled(Exception):
@@ -357,8 +362,13 @@ def feeds(shows, must=False, **kw):
                 # Auto-process off: only the episodes picked for a card cost anything.
                 f = minuspod("POST", "/feeds", {"sourceUrl": x["rss"], "slug": name, "maxEpisodes": 500,
                                                 "autoProcessOverride": False, "onlyExposeProcessedEpisodes": False}, **kw)
-            if any(f.get(k) is not v for k, v in want.items()):
-                minuspod("PATCH", "/feeds/" + name, want, **kw)
+            fix = {k: v for k, v in want.items() if f.get(k) is not v}
+            # Kept for a day, say, an episode is gone before its turn comes or anyone has checked it. 0 is for ever.
+            days = f.get("retentionDaysOverride")
+            if days is None or 0 < days < KEEP_DAYS:
+                fix["retentionDaysOverride"] = KEEP_DAYS
+            if fix:
+                minuspod("PATCH", "/feeds/" + name, fix, **kw)
         except urllib.error.HTTPError as e:
             log(f"{x['name']}: MinusPod said {e.code} {e.detail}")
             if must:
@@ -473,9 +483,11 @@ def episodes(show_id, feed, every=False):
             pub = email.utils.parsedate_to_datetime(it.findtext("pubDate")).timestamp()
         except (TypeError, ValueError):
             pub = 0
+        # Without the version in its name, MinusPod sends the newest cut. With it, an older one, its ads perhaps still in.
+        url = re.sub(r"-v\d+(?=\.mp3(\?|$))", "", local(enc.get("url")))
         out.append({"id": show_id + "|" + (it.findtext("guid") or title).strip(), "show": show_id, "title": title,
                     "same": show_id + "|" + RERUN.sub(" ", title).strip().lower(),  # an encore is the same episode
-                    "url": local(enc.get("url")), "pub": pub, "length": length, "note": note, "can": can})
+                    "url": url, "pub": pub, "length": length, "note": note, "can": can})
     return out
 
 
@@ -512,14 +524,25 @@ def pick(pl, p, pool, tried, on_card=None):
     return random.choice(group) if unused else min(group, key=lambda e: p["used"].get(e["id"], {"t": 0})["t"])
 
 
-def details(ep):
+def address(ep):
+    """Where MinusPod's API has an episode: (feed, episode), or None for a link that isn't MinusPod's."""
     m = re.search(r"/episodes/([^/]+)/([^/]+?)(?:-v\d+)?\.mp3$", urllib.parse.urlsplit(ep["url"]).path)
-    return minuspod("GET", f"/feeds/{m[1]}/episodes/{m[2]}") if m else {}
+    return m and (m[1], m[2])
+
+
+def details(ep, **kw):
+    a = address(ep)
+    return minuspod("GET", "/feeds/%s/episodes/%s" % a, **kw) if a else {}
+
+
+WORKING = ("pending", "processing")
 
 
 def inspect(ep):
     """MinusPod publishes an episode even when it left a possible ad in for someone to review. Catch those."""
     d, allow = details(ep), config()["allow_unsure"]
+    if d.get("status") in WORKING:  # until it is done it reports nothing held, whatever is in the file
+        raise Busy()
     if d.get("processedMode") not in (None, "standard"):
         raise Skip(f"ads not removed (MinusPod mode: {d['processedMode']})")
     held = len(d.get("pendingReviewMarkers") or [])
@@ -527,6 +550,53 @@ def inspect(ep):
         raise Unsure(f"{held} possible ad{'s' * (held > 1)} left in")
     if (d.get("partialDetection") or d.get("incompleteCoverage")) and not allow:
         raise Unsure("not fully checked for ads")
+
+
+def standing(d):
+    """What an episode left out as unsure needs now, from its details in MinusPod:
+
+    busy: nothing yet, MinusPod is on it. gone: the ads removed again, as MinusPod no longer has it.
+    redo: the same, as the first time was incomplete. held: someone to say what is an ad. clear: nothing.
+    """
+    if d.get("status") in WORKING:
+        return "busy"
+    if d.get("status") not in ("completed", "processed"):
+        return "gone"
+    held = d.get("pendingReviewMarkers")
+    if d.get("partialDetection") or d.get("incompleteCoverage") or held and not d.get("hasOriginalAudio"):
+        return "redo"
+    return "held" if held else "clear"
+
+
+def words(ep, **kw):
+    """Every word of an episode, before anything was cut: [(second, word)]. Empty if MinusPod has none."""
+    try:
+        found = minuspod("GET", "/feeds/%s/episodes/%s/original-segments" % address(ep), **kw)["segments"]
+    except urllib.error.HTTPError:
+        return []
+    return [(w["start"], w["word"].strip()) for s in found for w in s.get("words") or [{"start": s["start"], "word": s["text"]}]]
+
+
+def decide(ep, held, ads, **kw):
+    """Tell MinusPod which held pieces are ads, and have it cut those. It learns from the answers."""
+    path = "/episodes/%s/%s" % address(ep)
+    for x, ad in zip(held, ads):
+        about = {k: x[k] for k in ("start", "end", "pattern_id", "confidence", "reason", "sponsor") if x.get(k) is not None}
+        minuspod("POST", path + "/corrections", {"type": "confirm" if ad else "reject", "original_ad": about}, **kw)
+    if any(ads):  # only cuts, which takes seconds: nothing is transcribed or looked for again
+        minuspod("POST", path + "/reprocess", {"mode": "recut"}, **kw)
+
+
+def redo(ep, **kw):
+    minuspod("POST", "/episodes/%s/%s/reprocess" % address(ep), {"mode": "reprocess"}, **kw)
+
+
+def original(where, part, timeout=30):
+    """An episode as it was before the cuts, or the part of it a player asks for. Never follows a redirect: it sends the token."""
+    return strict.open(urllib.request.Request(
+        "%s/api/v1/feeds/%s/episodes/%s/original.mp3" % (config()["minuspod_url"], *where),
+        headers={"Authorization": "Bearer " + keys()["minuspod_token"], "User-Agent": UA, **({"Range": part} if part else {})}),
+        timeout=timeout)
 
 
 # MinusPod's stages: what the page calls them, and where each starts and ends as a share of the whole run.
@@ -596,15 +666,17 @@ def nap(seconds_, ep, w):
 
 
 def download(ep, path):
-    """Fetch the ad-free file, waiting while MinusPod works on it.
+    """Fetch the ad-free file, waiting while MinusPod works on it, and check that it is one.
 
-    A redirect means MinusPod is handing over the original, ads included, so it is refused.
+    A redirect means MinusPod is handing over the original, ads included, so it is refused. The check comes as the
+    file is opened, not after: by then a new cut may be there, and its clean record would vouch for the old file.
     """
     deadline, said, w = time.time() + config()["max_wait"] * 60, False, {}
     while True:
         pause = 60
         try:
             with strict.open(urllib.request.Request(ep["url"], headers={"User-Agent": UA}), timeout=300) as r:
+                inspect(ep)
                 sha, size = hashlib.sha256(), 0
                 with open(path, "wb") as f:
                     while chunk := r.read(262144):
@@ -617,6 +689,8 @@ def download(ep, path):
                 if size < 10000 or want and int(want) != size:
                     raise Skip("incomplete download")
                 return sha.hexdigest()
+        except Busy:
+            pause = 15
         except urllib.error.HTTPError as e:
             body = e.read()[:300].decode("utf-8", "replace")
             if e.code == 401:
@@ -811,7 +885,6 @@ def fetch(pl, ep, ahead=False):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "a.mp3")
             sha = download(ep, path)
-            inspect(ep)
             if cancel.is_set():
                 raise Canceled()
             if ahead:
@@ -960,11 +1033,11 @@ def gather(pl):
     return found, read_
 
 
-def look_up(pl, q):
+def look_up(pl, q, **kw):
     """An episode picked earlier, as its show's feed has it now."""
     show = next((x for x in pl["shows"] if x["id"] == q["show"]), None)
     if show:
-        link = feeds([show]).get(show["id"])
+        link = feeds([show], **kw).get(show["id"])
         if not link:
             raise ConnectionError("MinusPod did not give a feed link")
         for e in episodes(show["id"], link, every=True):

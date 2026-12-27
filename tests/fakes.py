@@ -17,6 +17,7 @@ class World:
         self.expires, self.dur, self.auth_fail, self.icon_fail, self.upload_fail = 3600, 1500, False, False, set()
         self.poll_404, self.titles, self.ads_served = False, {}, False
         self.status, self.history, self.daily = {}, [], ""
+        self.said, self.redone, self.version, self.ranges = [], [], "", []
 
 
     def drawing(self, i):
@@ -75,6 +76,24 @@ class Handler(BaseHTTPRequestHandler):
             assert o["autoProcessOverride"] is False
             W.feeds[o["slug"]] = {"slug": o["slug"], "sourceUrl": o["sourceUrl"], "feedUrl": f"http://wrong.host:1/{o['slug']}?key=K"}
             return self.js(W.feeds[o["slug"]], 201)
+        if p.startswith("/api/v1/episodes/"):  # what someone said about a held piece, or an order to cut again
+            if self.headers["Authorization"] != "Bearer mp_ok":
+                return self.js({}, 401)
+            ep, what, o = p.split("/")[-2], p.split("/")[-1], json.loads(b)
+            d = W.detail.setdefault(ep, {})
+            if d.get("refuses"):
+                return self.js({"error": "no"}, 409)
+            if what == "corrections":
+                W.said.append((ep, o["type"], o["original_ad"]["start"], o["original_ad"]["end"]))
+                for x in list(d["pendingReviewMarkers"]):
+                    if x["start"] == o["original_ad"]["start"]:
+                        x["approved"] = True
+                        if o["type"] == "reject":
+                            d["pendingReviewMarkers"].remove(x)
+                return self.js({"message": "ok"})
+            W.redone.append((ep, o["mode"]))
+            d.update(status="completed", pendingReviewMarkers=[], partialDetection=None)
+            return self.js({}, 202)
         if "displayIcons" in p:
             assert b[:8] == b"\x89PNG\r\n\x1a\n"
             if W.icon_fail:
@@ -128,6 +147,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.js(W.status) if W.status is not None else self.js({}, 500)
             if p == "/api/v1/history":
                 return self.js({"history": W.history})
+            if p.endswith("/original-segments"):
+                return self.js({"segments": [{"start": t, "end": t + 1, "text": f"w{t}", "words": [{"word": f" w{t}", "start": t, "end": t + 1}]}
+                                             for t in range(60)]})
+            if p.endswith("/original.mp3"):
+                W.ranges.append(self.headers["Range"])
+                return self.out(206, b"sound", Content_Range="bytes 0-4/5") if self.headers["Range"] else self.out(200, b"sound")
             ep = p.split("/")[-1]
             return self.js({"status": "processed", "processedMode": "standard", "pendingReviewMarkers": [],
                             "partialDetection": None, "incompleteCoverage": None, **W.detail.get(ep, {})})
@@ -139,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
                 it += (f"<item><title>{W.titles.get(f'{n}{k}', f'{n} ep{k}')}</title><guid>{n}{k}</guid>"
                        f"<pubDate>{email.utils.formatdate(NOW - age * 86400)}</pubDate>"
                        f"<itunes:duration>25:00</itunes:duration>"
-                       f"<enclosure url='http://wrong.host:1/episodes/{n}/{n}{k}.mp3?key=K'/></item>")
+                       f"<enclosure url='http://wrong.host:1/episodes/{n}/{n}{k}{W.version}.mp3?key=K'/></item>")
             it += ("<item><title>Trailer: new season</title><enclosure url='http://x/episodes/x/tr.mp3'/></item>"
                    "<item><title>long</title><itunes:duration>1:30:00</itunes:duration>"
                    "<enclosure url='http://x/episodes/x/l.mp3'/></item>")

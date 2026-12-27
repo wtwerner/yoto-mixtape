@@ -45,8 +45,8 @@ button, .button {
 button:hover, .button:hover { border-color: var(--act); }
 button:disabled { opacity: .45; cursor: default; }
 button.main, .button.main { background: var(--act); color: var(--on-act); border-color: var(--act); }
-button.quiet { border-color: transparent; padding-inline: .6rem; }
-button.quiet:hover { border-color: var(--field); }
+button.quiet, .button.quiet { border-color: transparent; padding-inline: .6rem; }
+button.quiet:hover, .button.quiet:hover { border-color: var(--field); }
 button.square { width: 2.6rem; padding: 0; }
 button[aria-pressed] { min-width: 4.4rem; }
 button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
@@ -132,6 +132,10 @@ dialog::backdrop { background: rgb(11 14 36 / .6); }
 dialog h2 { overflow-wrap: anywhere; }
 dialog p { margin-top: .5rem; }
 dialog .stack { display: grid; gap: .5rem; margin-top: 1.25rem; }
+.pieces { list-style: none; margin: 1rem 0 0; padding: 0; }
+.pieces li { padding: 1rem 0; border-top: 1px solid var(--line); }
+.pieces .words { color: var(--soft); margin: .75rem 0; }
+mark { background: var(--note); color: var(--on-note); border-radius: .2rem; padding: 0 .15rem; }
 #toast { position: fixed; inset: auto 1rem 1rem; margin: 0 auto; max-width: 34rem; background: var(--ink); color: var(--sheet);
   border-radius: .75rem; padding: .85rem 1.1rem; }
 #toast:empty { display: none; }

@@ -128,6 +128,41 @@ class Rotation(Case):
 
 
 class NoAds(Case):
+    def test_a_file_about_to_be_cut_again_is_not_used(self):
+        """While MinusPod works it reports nothing held, though the file it still has may hold an ad."""
+        self.fill()
+        self.W.detail["A7"] = {"status": "processing"}
+        self.edit(lambda p: p["queue"].append({"id": "A|A7", "show": "A", "title": "A ep7"}))
+        seen, real = [], m.nap
+        def nap(pause, ep, w):
+            seen.append((pause, len(self.W.uploads)))
+            if pause == 15:
+                self.W.detail["A7"] = {"pendingReviewMarkers": [{"start": 1, "end": 2}]}
+            real(pause, ep, w)
+        before = len(self.W.uploads)
+        with mock.patch.object(m, "nap", nap):
+            m.work_queue()
+        self.assertIn((15, before), seen)
+        self.assertEqual((len(self.W.uploads), self.p()["skipped"]["A|A7"]["why"]), (before, "1 possible ad left in"))
+
+    def test_the_newest_cut_is_asked_for(self):
+        self.W.version = "-v1"  # by this name MinusPod would send the older cut, if it still has it
+        pl = m.playlist("main")
+        eps = m.episodes("A", m.feeds(pl["shows"])["A"])
+        self.assertTrue(eps[0]["url"].endswith("/episodes/A/A0.mp3?key=K"), eps[0]["url"])
+
+    def test_episodes_are_kept_long_enough(self):
+        shows = m.playlist("main")["shows"]
+        m.feeds(shows)
+        self.assertEqual({f["retentionDaysOverride"] for f in self.W.feeds.values()}, {30})
+        for slug, days in zip("abcd", (7, 0, 60, None)):
+            self.W.feeds[slug]["retentionDaysOverride"] = days
+        m.feeds(shows)
+        self.assertEqual([self.W.feeds[n]["retentionDaysOverride"] for n in "abcd"], [30, 0, 60, 30])
+        self.W.patches.clear()
+        m.feeds(shows)
+        self.assertEqual(self.W.patches, [])
+
     def test_original_audio_is_refused(self):
         self.W.mode = {"A0": "redirect", "B0": "gone"}
         t = self.fill()

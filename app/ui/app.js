@@ -123,20 +123,72 @@ function cardView(c) {
       h("ol", { class: "rows numbered" }, list.map((e, n) => track(c, e, n, list)))),
     c.skipped.length > 0 && h("details", { class: "sheet", open: ui.skippedOpen, ontoggle: (e) => { ui.skippedOpen = e.currentTarget.open; } },
       h("summary", {}, `Skipped (${c.skipped.length})`),
-      h("p", { class: "soft" }, "Possible ad? Check it in ",
-        h("a", { href: (s.settings.minuspod_web || s.settings.minuspod_url) + "/ui/", target: "_blank", rel: "noreferrer" }, "MinusPod"),
-        ", then try again."),
       h("ul", { class: "rows" }, c.skipped.map((e) => h("li", {},
         icon(showOf(c, e.show)),
         h("div", {}, h("div", { class: "title" }, e.title), h("div", { class: "soft small" }, `${date(e.t)} · ${e.why}`)),
-        h("div", { class: "actions" }, showOf(c, e.show) && !c.queue.some((q) => q.id === e.id) &&
-          h("button", { "data-k": "retry" + e.id, onclick: (ev) => act(ev.currentTarget, "episode_add",
-            { card: c.id, id: e.id, show: e.show, title: e.title }, "Trying again") }, "Try again")))))),
+        h("div", { class: "actions" }, showOf(c, e.show) && ![...c.queue, ...c.next].some((q) => q.id === e.id) && (e.unsure
+          ? h("button", { "data-k": "check" + e.id, onclick: (ev) => check(ev.currentTarget, c, e) }, "Check")
+          : h("button", { "data-k": "retry" + e.id, onclick: (ev) => act(ev.currentTarget, "episode_add",
+            { card: c.id, id: e.id, show: e.show, title: e.title }, "Trying again") }, "Try again"))))))),
     c.linked && h("details", { class: "sheet" },
       h("summary", {}, "Link a new card"),
       h("p", {}, `Only once: put a blank card in the player. In the Yoto app, open Make Your Own → ${c.title} → ⋮ → Link to a Card.`),
       h("p", {}, "Still playing old episodes? Take the card out and put it back in, on Wi-Fi.")),
   ];
+}
+
+// Someone listens to each part that may be an ad and says what it is. MinusPod cuts the ads, and the episode goes on.
+async function check(button, c, e) {
+  const about = { card: c.id, id: e.id, show: e.show, title: e.title };
+  const found = await act(button, "episode_check", about);
+  if (!found) return;
+  const { what, pieces } = found, d = $("dialog"), sound = new Audio();
+  sound.preload = "none";
+  sound.src = `/listen?id=${encodeURIComponent(e.id)}`;
+  let playing = null;
+  const quiet = () => { sound.pause(); if (playing) playing.show(""); playing = null; };
+  sound.addEventListener("timeupdate", () => {
+    if (!playing || sound.seeking) return;
+    const { start, end } = playing.x, t = sound.currentTime;
+    if (t >= end + 4) quiet(); else playing.show(t < start ? "Just before" : t < end ? "This part" : "Just after");
+  });
+  sound.addEventListener("ended", quiet);
+  const at = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+  const brief = (t) => t.length > 700 ? `${t.slice(0, 450)} … ${t.slice(-200)}` : t;
+  const go = (to, done) => h("button", { type: "button", class: to === "queue" ? "main" : "", disabled: pieces.some((x) => x.ad == null), onclick: async (ev) => {
+    if (await act(ev.currentTarget, "episode_decide", { ...about, to, pieces: pieces.map(({ start, end, ad }) => ({ start, end, ad })) }, done)) d.close();
+  } }, to === "queue" ? "Add now" : "Add to Next up");
+  const ends = [go("queue", "Added. It goes on when its ads are gone."), go("next", "Added to Next up")];
+  const part = (x) => {
+    const where = h("span", { class: "soft small", role: "status" }), play = h("button", { type: "button", onclick: () => {
+      const mine = playing && playing.x === x;
+      quiet();
+      if (mine) return;
+      playing = { x, show };
+      show("Loading…");
+      sound.currentTime = Math.max(x.start - 4, 0);
+      sound.play().catch((err) => { if (err.name !== "AbortError") { quiet(); toast("This part can't be played.", true); } });
+    } });
+    const show = (now) => { where.textContent = now; play.textContent = now ? "■ Stop" : "▶ Listen"; };
+    show("");
+    const pick = [[true, "Ad"], [false, "Not an ad"]].map(([ad, label]) => h("button", { type: "button", "aria-pressed": String(x.ad === ad), onclick: () => {
+      x.ad = ad;
+      pick.forEach((b, n) => b.setAttribute("aria-pressed", String(ad === !n)));
+      ends.forEach((b) => { b.disabled = pieces.some((y) => y.ad == null); });
+    } }, label));
+    return h("li", {}, h("div", { class: "actions" }, play, h("span", { class: "small" }, `${at(x.start)} · ${Math.round(x.end - x.start)} s`), where),
+      h("p", { class: "words" }, x.before && `${x.before} `, x.text ? h("mark", {}, brief(x.text)) : h("mark", {}, "(no words)"), x.after && ` ${x.after}`),
+      h("div", { class: "actions" }, pick));
+  };
+  const s = ui.state.settings;
+  d.replaceChildren(h("h2", {}, e.title),
+    h("p", { class: "soft" }, { held: pieces.length > 1 ? "Are these ads?" : "Is this an ad?", clear: "Nothing left to check", busy: "MinusPod is working on it",
+      gone: "Its ads have to be removed again", redo: "Its ads have to be removed again" }[what]),
+    pieces.length > 0 && h("ol", { class: "pieces" }, pieces.map(part)),
+    h("div", { class: "stack" }, ends, h("a", { class: "button quiet", href: (s.minuspod_web || s.minuspod_url) + "/ui/", target: "_blank", rel: "noreferrer" }, "Open MinusPod"),
+      h("button", { type: "button", class: "quiet", onclick: () => d.close() }, "Cancel")));
+  d.addEventListener("close", () => { quiet(); sound.removeAttribute("src"); sound.load(); }, { once: true });
+  d.showModal();
 }
 
 function confirmSwap(ev, c) {

@@ -283,6 +283,65 @@ def episode_add(b):
     picked(b, "queue", {"out": out} if out else {})
 
 
+HEARD = {}  # episodes being checked, and where MinusPod has them. /listen plays these and nothing else.
+
+
+def checked(b):
+    """An episode that was left out as unsure, with its details as MinusPod has them now."""
+    pl = find(m.config(), b.get("card"))
+    q = {"id": text(b, "id", 2000), "show": show_of(pl, text(b, "show"))["id"]}
+    try:
+        ep = m.look_up(pl, q, **QUICK)
+    except (m.Skip, ET.ParseError, ValueError):
+        raise Bad("That episode isn't in the show's feed any more.")
+    if not m.address(ep):
+        raise Bad("MinusPod doesn't have that episode.")
+    return ep, m.details(ep, **QUICK)
+
+
+def episode_check(b):
+    """What to decide about an episode: each piece that may be an ad, with the words in it and around it."""
+    ep, d = checked(b)
+    what = m.standing(d)
+    if what != "held":
+        return {"what": what, "pieces": []}
+    HEARD.pop(ep["id"], None)
+    HEARD[ep["id"]] = m.address(ep)
+    while len(HEARD) > 20:
+        HEARD.pop(next(iter(HEARD)), None)
+    said = m.words(ep, **QUICK)
+    part = lambda a, z: " ".join(w for t, w in said if a <= t < z)
+    return {"what": what, "pieces": [{
+        "start": x["start"], "end": x["end"], "ad": True if x.get("approved") else None,
+        "before": part(x["start"] - 8, x["start"]), "text": part(x["start"], x["end"]), "after": part(x["end"], x["end"] + 8),
+    } for x in d["pendingReviewMarkers"]]}
+
+
+def episode_decide(b):
+    """Have the pieces called an ad cut, then put the episode on. It is checked again like any other before it goes on."""
+    to, given = b.get("to"), b.get("pieces")
+    if to not in ("queue", "next") or not isinstance(given, list):
+        raise Bad("That request can't be read.")
+    ep, d = checked(b)
+    what = m.standing(d)
+    held = d["pendingReviewMarkers"] if what == "held" else []
+    said = {(x.get("start"), x.get("end")): x.get("ad") for x in given if isinstance(x, dict)}
+    if set(said) != {(x["start"], x["end"]) for x in held}:
+        raise Bad("This episode has changed in MinusPod. Check it again.")
+    ads = [said[x["start"], x["end"]] for x in held]
+    if not all(isinstance(ad, bool) for ad in ads):
+        raise Bad("Choose for each part first.")
+    once = {"tries": 1, "timeout": 90}
+    try:
+        if what == "redo":
+            m.redo(ep, **once)
+        m.decide(ep, held, ads, **once)
+    except urllib.error.HTTPError as e:
+        m.log(f"MinusPod said {e.code} {e.detail}")
+        raise Bad("MinusPod didn't accept that. Try again, or open the episode in MinusPod.")
+    picked(b, to, {"hand": True} if to == "next" else {})
+
+
 def episode_next(b):
     picked(b, "next", {"hand": True})
 
@@ -588,7 +647,7 @@ def password_save(b):
 
 
 ACTIONS = {f.__name__: f for f in (
-    card_add, card_delete, card_save, card_fill, card_stop, card_order, episode_list, episode_add, episode_next,
+    card_add, card_delete, card_save, card_fill, card_stop, card_order, episode_list, episode_add, episode_next, episode_check, episode_decide,
     episode_pass, episode_unqueue, episode_skip, episode_remove, episode_keep, episode_block, show_search, show_add, show_save, show_remove,
     picture_search, minuspod_connect, yoto_start, yoto_finish, ads_save, alerts_save, alerts_test, password_save, login)}
 
@@ -619,7 +678,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for k, v in {"Content-Type": ctype, "Content-Length": str(len(body)), "Cache-Control": "no-store",
                      "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                      "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
-                     "connect-src 'self'; img-src 'self' https:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+                     "connect-src 'self'; media-src 'self'; img-src 'self' https:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
                      **{k.replace("_", "-"): v for k, v in headers.items()}}.items():
             self.send_header(k, v)
         self.end_headers()
@@ -654,6 +713,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 kind = None
             return self.send(200, data, kind) if kind else self.send(404, {"error": "This show has no cover."})
+        if path == "/listen":
+            return self.listen(dict(urllib.parse.parse_qsl(query)).get("id"))
         if path == "/callback":  # Yoto's sign-in lands here when the browser is on this machine; its state code proves it's ours
             try:
                 m.yoto_finish(self.path)
@@ -665,6 +726,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(401, {"error": "Enter the password.", "login": True})
             return self.send(200, state())
         self.send(404, {"error": "Not found."})
+
+    def listen(self, i):
+        """Pass on the part of an episode the browser asks for, so its player can jump to the piece in doubt."""
+        if not signed_in(self.headers.get("Cookie")):
+            return self.send(401, {"error": "Enter the password.", "login": True})
+        part = self.headers.get("Range") or ""
+        try:
+            r = m.original(HEARD[i], part if re.fullmatch(r"bytes=\d*-\d*", part) else "")
+        except (KeyError, OSError):
+            return self.send(404, {"error": "MinusPod doesn't have this episode's audio."})
+        with r:
+            self.send_response(r.status)
+            for k in ("Content-Length", "Content-Range"):
+                if r.headers.get(k):
+                    self.send_header(k, r.headers[k])
+            for k, v in (("Content-Type", "audio/mpeg"), ("Accept-Ranges", "bytes"), ("Cache-Control", "no-store"),
+                         ("X-Content-Type-Options", "nosniff")):
+                self.send_header(k, v)
+            self.end_headers()
+            while chunk := r.read(65536):
+                self.wfile.write(chunk)
 
     def do_POST(self):
         action = ACTIONS.get(self.path.removeprefix("/api/"))

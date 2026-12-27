@@ -62,11 +62,11 @@ Mixtape needs Python 3.10 or later on macOS or Linux, and nothing else:
 - The card is filled as far as Yoto's 5 hours allow, unless you set a number of episodes. At each change the ones on longest come off, and the time they free is filled again.
 - The next change is picked ahead of time and listed under "Next up", with its ads already cut. Your own picks go first. Remove one and another is picked; if a show has a new release before the change, it takes the place of that show's older pick.
 - The episodes that have been on longest come off first. Kept ones stay.
-- An episode MinusPod isn't sure about is replaced by another and listed under "Skipped" with the reason. Review it in MinusPod, then press Try again.
+- An episode MinusPod isn't sure about is replaced by another and listed under "Skipped" with the reason. Press Check to listen to each part in doubt and say whether it is an ad. Mixtape has the ads cut and puts the episode on.
 - Each episode keeps its own identity when the list changes, so the player should resume where it stopped.
 - The name, cover picture and playback options you set in the Yoto app are kept.
 
-Mixtape changes two settings on the MinusPod feeds it uses: doubtful ads are held for review, and ads are removed without a sound in their place. If MinusPod already has the podcast, Mixtape uses that feed.
+Mixtape changes three settings on the MinusPod feeds it uses: doubtful ads are held for review, ads are removed without a sound in their place, and episodes are kept for at least 30 days, so they are still there when you check them or when their turn comes. If MinusPod already has the podcast, Mixtape uses that feed.
 
 ## Your data
 

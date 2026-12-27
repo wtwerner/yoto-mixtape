@@ -9,6 +9,7 @@ import pictures
 class Web(Case):
     def setUp(self):
         super().setUp()
+        web.HEARD.clear()
         self.server = web.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -31,6 +32,85 @@ class Web(Case):
 
     def see(self): return json.loads(self.http("GET", "/api/state").body)
     def on(self): return self.see()["cards"][0]
+
+
+class Check(Web):
+    """An episode left out as unsure: someone listens, says what is an ad, and it goes on."""
+    EP = {"card": "main", "id": "A|A7", "show": "A", "title": "A ep7"}
+
+    def held(self, *spans, **more):
+        self.fill()
+        self.W.detail["A7"] = {"hasOriginalAudio": True, "pendingReviewMarkers": [{"start": a, "end": z, "reason": "x"} for a, z in spans], **more}
+        self.edit(lambda p: p["queue"].append({k: self.EP[k] for k in ("id", "show", "title")}))
+        m.work_queue()
+        self.assertEqual([(e["id"], e["unsure"]) for e in self.on()["skipped"]], [("A|A7", True)])
+
+    def decide(self, *pieces, code=200, to="queue"):
+        return self.do("episode_decide", code, **self.EP, to=to, pieces=[{"start": a, "end": z, "ad": ad} for a, z, ad in pieces])
+
+    def test_say_what_is_an_ad(self):
+        self.held((10, 13), (40.5, 50))
+        out = self.do("episode_check", **self.EP)
+        self.assertEqual((out["what"], len(out["pieces"])), ("held", 2))
+        self.assertEqual(out["pieces"][0], {"start": 10, "end": 13, "ad": None, "before": "w2 w3 w4 w5 w6 w7 w8 w9",
+                                            "text": "w10 w11 w12", "after": "w13 w14 w15 w16 w17 w18 w19 w20"})
+        self.assertIn("each part", self.decide((10, 13, True), (40.5, 50, None), code=400)["error"])
+        self.assertIn("changed", self.decide((10, 13, True), code=400)["error"])
+        self.assertIn("changed", self.decide((10, 13, True), (41, 50, True), code=400)["error"])
+        self.assertEqual((self.W.said, self.W.redone, self.p()["queue"]), ([], [], []))
+        self.decide((10, 13, True), (40.5, 50, False))
+        self.assertEqual(self.W.said, [("A7", "confirm", 10, 13), ("A7", "reject", 40.5, 50)])
+        self.assertEqual(self.W.redone, [("A7", "recut")])
+        m.work_queue()
+        self.assertEqual((self.p()["card"][0], self.on()["skipped"]), ("A|A7", []))
+
+    def test_no_ads_needs_no_cut(self):
+        self.held((10, 13))
+        self.decide((10, 13, False), to="next")
+        self.assertEqual((self.W.redone, [(q["id"], q["hand"]) for q in self.p()["next"] if q.get("hand")]), ([], [("A|A7", True)]))
+
+    def test_an_ad_still_held_stays_off(self):
+        """Whatever was said here, the file is judged by what MinusPod says of it afterwards."""
+        self.held((10, 13))
+        with mock.patch.object(m, "decide"):
+            self.decide((10, 13, True))
+        m.work_queue()
+        self.assertNotIn("A|A7", self.p()["card"])
+        self.assertEqual(len(self.on()["skipped"]), 1)
+
+    def test_nothing_to_decide(self):
+        self.held((10, 13))
+        for more, what, redone in (({"status": "discovered", "pendingReviewMarkers": []}, "gone", []),
+                                   ({"status": "processing", "pendingReviewMarkers": []}, "busy", []),
+                                   ({"status": "completed", "pendingReviewMarkers": []}, "clear", []),
+                                   ({"hasOriginalAudio": False}, "redo", [("A7", "reprocess")]),
+                                   ({"partialDetection": {"x": 1}}, "redo", [("A7", "reprocess")])):
+            with self.subTest(what):
+                self.W.detail["A7"] = {"hasOriginalAudio": True, "pendingReviewMarkers": [{"start": 10, "end": 13}], **more}
+                self.W.redone.clear()
+                self.assertEqual(self.do("episode_check", **self.EP), {"what": what, "pieces": []})
+                self.assertIn("changed", self.decide((10, 13, True), code=400)["error"])
+                self.decide()
+                self.assertEqual((self.W.redone, self.W.said, len(self.p()["queue"])), (redone, [], 1))
+
+    def test_when_minuspod_refuses(self):
+        self.held((10, 13), refuses=True)
+        self.assertIn("didn't accept", self.decide((10, 13, True), code=400)["error"])
+        self.assertEqual(self.p()["queue"], [])
+        self.assertIn("isn't in the show's feed", self.do("episode_check", 400, card="main", show="A", id="A|none")["error"])
+
+    def test_listen(self):
+        self.held((10, 13))
+        there = "/listen?id=" + urllib.parse.quote("A|A7")
+        self.assertEqual(self.http("GET", there).status, 404)  # only what is being checked
+        self.do("episode_check", **self.EP)
+        r = self.http("GET", there, Range="bytes=0-")
+        self.assertEqual((r.status, r.body, r.getheader("Content-Range"), r.getheader("Content-Type")), (206, b"sound", "bytes 0-4/5", "audio/mpeg"))
+        self.assertEqual(self.http("GET", there, Range="lines=1").status, 200)
+        self.assertEqual(self.W.ranges, ["bytes=0-", None])
+        self.do("password_save", new="correct horse")
+        self.cookie = ""
+        self.assertEqual(self.http("GET", there).status, 401)
 
 
 class Cards(Web):
