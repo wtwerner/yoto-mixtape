@@ -1,6 +1,6 @@
 """The pictures: one for each show, on the player's 16x16 display and on the page, and the app's own icon.
 
-`#` is white, `o` a dark shade of the show's colour, `.` the colour itself. Up to 14x14, centred. The words after
+`#` is white, `o` a dark shade of the show's color, `.` the color itself. Up to 14x14, centered. The words after
 the name are what a new show's own name is searched for, top to bottom, so the more telling ones come first.
 A show can have a letter instead, or a picture of its own: `own:` and 16x16 RGB pixels in base64, made by the page.
 """
@@ -704,7 +704,7 @@ def known(name):
 
 
 def picture(name, color):
-    """A show's 16x16 picture. Its shape and its colour both tell it apart."""
+    """A show's 16x16 picture. Its shape and its color both tell it apart."""
     if name.startswith("own:") and known(name):
         raw = base64.urlsafe_b64decode(name[4:])
         dots = [raw[i:i + 3] + b"\xff" for i in range(0, 768, 3)]
@@ -716,7 +716,7 @@ def picture(name, color):
 
 
 def logo(ground=None):
-    """The app's icon, about 256 wide: see-through, or on a colour with room around it for a phone's home screen."""
+    """The app's icon, about 256 wide: see-through, or on a color with room around it for a phone's home screen."""
     size, inks = 22 if ground else 16, {k: rgba(v) for k, v in INKS.items()}
     return png(stamp([[rgba(ground) if ground else bytes(4)] * size for _ in range(size)], CASSETTE, inks), 256 // size)
 

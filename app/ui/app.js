@@ -193,7 +193,7 @@ function working(c) {
   const clean = [...c.queue, ...c.next].some((q) => q.id === now.id && q.ready);
   const cutting = (x) => x.step === "wait" || x.step === "paused" ? "Waiting" : x.step === "done" ? "Ready" : "Removing ads";
   const takeBack = (q) => h("button", { "data-k": "unq" + q.id,
-    onclick: (e) => act(e.currentTarget, "episode_unqueue", { card: c.id, id: q.id }, "Cancelled") }, "Cancel");
+    onclick: (e) => act(e.currentTarget, "episode_unqueue", { card: c.id, id: q.id }, "Canceled") }, "Cancel");
   const row = (x, key, button) => {
     const mine = x.playlist === c.id, q = c.queue.find((e) => e.id === x.id);
     return h("li", {}, icon(mine ? showOf(c, x.show) : null),
@@ -408,7 +408,7 @@ function episodesOf(c, x) {
           h("button", { class: "quiet", "data-k": "no" + e.id, onclick: go(e, "episode_block", { on: true }, "Blocked") }, "Block")],
         e.where === "blocked" && h("button", { "data-k": "ok" + e.id, onclick: go(e, "episode_block", { on: false }, "Unblocked") }, "Unblock"),
         e.where === "next" && h("button", { "data-k": "pa" + e.id, onclick: go(e, "episode_pass", {}, "Removed") }, "Remove"),
-        e.where === "queue" && h("button", { "data-k": "tb" + e.id, onclick: go(e, "episode_unqueue", {}, "Cancelled") }, "Cancel")));
+        e.where === "queue" && h("button", { "data-k": "tb" + e.id, onclick: go(e, "episode_unqueue", {}, "Canceled") }, "Cancel")));
   };
   return h("div", {},
     h("label", {}, `Search ${plural(ui.episodes.length, "episode")}`, h("input", { type: "search", "data-k": "filter", value: ui.filter,
@@ -435,7 +435,7 @@ function shrink(image, color) {
 
 function editor(c, x) {
   const mine = x.icon.startsWith("own:"), names = ui.state.pictures;
-  let image = null;  // the one just chosen, to draw again on another colour
+  let image = null;  // the one just chosen, to draw again on another color
   const drawn = (name, color) => `url("${icon({ icon: name, color }).src}")`;
   const choice = (v, label) => h("input", { type: "radio", name: "icon", value: v, checked: v === x.icon, "aria-label": label, title: label,
     style: { "background-image": drawn(v, x.color) } });
@@ -493,7 +493,7 @@ function editor(c, x) {
         return r.blob();
       }) }, "Use the cover"),
       h("button", { type: "button", onclick: () => file.click() }, "Choose an image"), file),
-    h("fieldset", { class: "swatches" }, h("legend", {}, "Colour"), colors.map((v) =>
+    h("fieldset", { class: "swatches" }, h("legend", {}, "Color"), colors.map((v) =>
       h("label", {}, h("input", { type: "radio", name: "color", value: v, checked: v === x.color, "aria-label": v, style: { "--c": v } })))),
     h("div", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Save show"),
       h("button", { type: "button", onclick: (e) => {

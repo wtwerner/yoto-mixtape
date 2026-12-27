@@ -57,7 +57,7 @@ class Unsure(Exception):
     """MinusPod thinks an ad may still be in there. Not the episode's fault; look again in a few days."""
 
 
-class Cancelled(Exception):
+class Canceled(Exception):
     """Someone pressed Skip."""
 
 
@@ -447,7 +447,7 @@ def choices(pl, p, pool, tried):
 
 
 def pick(pl, p, pool, tried, on_card=None):
-    """An episode of the show that is least on the card: its new release, or else one from its back catalogue.
+    """An episode of the show that is least on the card: its new release, or else one from its back catalog.
 
     A new release only decides between equals, or a show that has one every day would take over.
     """
@@ -542,7 +542,7 @@ def nap(seconds_, ep, w):
     while (left := end - time.monotonic()) > 0:
         watch(ep, w)
         if cancel.wait(min(left, 2)):
-            raise Cancelled()
+            raise Canceled()
         if NOW.get("ahead"):
             s = load()
             if any(on(s, pl["id"])["queue"] or on(s, pl["id"])["want"] for pl in config()["playlists"]):
@@ -767,7 +767,7 @@ def fetch(pl, ep, ahead=False):
             sha = download(ep, path)
             inspect(ep)
             if cancel.is_set():
-                raise Cancelled()
+                raise Canceled()
             if ahead:
                 return None
             NOW["stage"] = "uploading"
@@ -857,7 +857,7 @@ def place(pid, ep, info, auto):
         pl, p = playlist(pid), on(s, pid)
         asked = next((q for q in p["queue"] if q["id"] == ep["id"]), None)
         if not pl or not auto and not asked or auto and (ep["id"] in p["passed"] or ep["id"] in p["blocked"]):
-            raise Cancelled()  # taken back while it was being cleaned
+            raise Canceled()  # taken back while it was being cleaned
         was = p["card"]
         names = {x["id"] for x in pl["shows"]}  # a removed show's episodes leave now, except kept ones
         p["card"] = [i for i in p["card"] if i != ep["id"] and (p["library"][i]["show"] in names or i in p["keep"])]
@@ -944,7 +944,7 @@ def work_queue():
                 if place(pl["id"], found, fetch(pl, found), auto=False) == "full":
                     why = "no room, every episode is kept"
                     note_skip(pl["id"], ep, why)
-            except Cancelled:
+            except Canceled:
                 log("  skipped by hand")
                 with editing("state") as s:
                     p = on(s, pl["id"])
@@ -1031,7 +1031,7 @@ def prepare():
         except Later:
             log("  set aside for something asked for now")
             return True
-        except Cancelled:
+        except Canceled:
             log("  skipped by hand")
         except (Unsure, Skip) as e:
             why = e
@@ -1090,7 +1090,7 @@ def refresh(pid):
         label = f"{names[ep['show']]}: {ep['title']}"
         try:
             how = place(pid, ep, fetch(pl, ep), auto=True)
-        except Cancelled:
+        except Canceled:
             log("  skipped by hand")
             continue
         except Unsure as e:

@@ -427,7 +427,7 @@ def show_save(b):
     if not pictures.known(glyph):
         raise Bad("Choose a picture.")
     if not re.fullmatch(r"#[0-9a-f]{6}", color):
-        raise Bad("Choose a colour.")
+        raise Bad("Choose a color.")
     sid, rss, conf = b.get("show"), link(b, "rss", need=False), m.config()
     x = show_of(find(conf, b.get("card")), sid)
     if rss and rss != x["rss"]:

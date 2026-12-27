@@ -6,7 +6,7 @@ Keeps a Yoto Make Your Own card stocked with podcast episodes, with the ads cut 
 
 You manage it in a web page on your own network:
 
-- **Card:** see what's on it and what goes on next. Reorder, remove, swap one episode for another, or keep a favourite for good.
+- **Card:** see what's on it and what goes on next. Reorder, remove, swap one episode for another, or keep a favorite for good.
 - **Shows:** search for podcasts or paste an RSS link, and pick single episodes, for now or for the next change. Each show has its own picture, which also appears on the player: one of 45, the podcast's cover or an image of yours. Its name and RSS link can be changed too.
 - **Settings:** how many episodes, how often they change, sign-ins, alerts and a password. You can run more than one card.
 
@@ -91,6 +91,6 @@ Mixtape is made for a trusted home network. The password keeps family and guests
 
     python3 -W ignore -m unittest discover -s tests
 
-## Licence
+## License
 
 [MIT](LICENSE). The title font is [Pixelify Sans](https://github.com/eifetx/Pixelify-Sans), under the SIL Open Font License (`app/ui/title-OFL.txt`).
