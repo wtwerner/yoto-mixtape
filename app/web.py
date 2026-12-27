@@ -118,7 +118,7 @@ def state(_=None):
         cards.append({
             **pl, "title": p["title"], "linked": bool(p["card_id"]), "started": p["started"], "want": p["want"],
             "next_at": m.next_due(pl, now) if p["started"] else "",
-            "shows": [{**{a: x[a] for a in ("id", "name", "icon", "color")}, "site": urllib.parse.urlsplit(x["rss"]).hostname or ""}
+            "shows": [{**{a: x[a] for a in ("id", "name", "icon", "color")}, "dark": pictures.dark(x), "site": urllib.parse.urlsplit(x["rss"]).hostname or ""}
                       for x in pl["shows"]],  # only the site: the link itself may hold a key
             "card": [{**episode(i, p["library"][i]), "duration": p["library"][i]["duration"],
                       "added": p["library"][i].get("added", 0), "keep": i in p["keep"], "leaving": i in going}
@@ -435,6 +435,9 @@ def show_save(b):
         raise Bad("Choose a picture.")
     if not re.fullmatch(r"#[0-9a-f]{6}", color):
         raise Bad("Choose a color.")
+    dark = b.get("dark", pictures.dark({"icon": glyph}))
+    if not isinstance(dark, bool):
+        raise Bad("Choose a background.")
     sid, rss, conf = b.get("show"), link(b, "rss", need=False), m.config()
     x = show_of(find(conf, b.get("card")), sid)
     if rss and rss != x["rss"]:
@@ -448,7 +451,7 @@ def show_save(b):
         for pl in conf["playlists"]:
             for x in pl["shows"]:
                 if x["id"] == sid:
-                    x.update(name=name, icon=glyph, color=color, rss=rss or x["rss"])
+                    x.update(name=name, icon=glyph, color=color, dark=dark, rss=rss or x["rss"])
     s = m.load()
     for pid in cards:
         p = m.on(s, pid)
@@ -636,7 +639,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             c = "#" + q.get("c", "")
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", c):
                 c = "#888888"
-            return self.send(200, pictures.picture(q.get("g", "?"), c), "image/png", Cache_Control="max-age=86400")
+            return self.send(200, pictures.picture(q.get("g", "?"), c, q.get("dark") == "1"), "image/png", Cache_Control="max-age=86400")
         if path in ("/logo.png", "/touch.png"):  # for the browser tab and Docker, and for a phone's home screen
             return self.send(200, pictures.logo("#1f2547" if path == "/touch.png" else None), "image/png", Cache_Control="max-age=86400")
         if path == "/api/summary":  # for a dashboard, which can't sign in: numbers only, no names

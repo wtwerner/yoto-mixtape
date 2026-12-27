@@ -771,19 +771,23 @@ def known(name):
     return name in PICTURES or name in LETTERS or bool(re.fullmatch(r"own:([A-Za-z0-9_-]{1024}|[A-Za-z0-9_-]{1366})", name))
 
 
-def picture(name, color):
-    """A show's 16x16 picture. Its shape and its color both tell it apart."""
+def dark(show):
+    """Is this show's picture on black? If nobody chose: Yoto's are drawn for that, our white shapes need their color."""
+    return show.get("dark", show["icon"].startswith("own:"))
+
+
+def picture(name, color, dark=False):
+    """A show's 16x16 picture, on its color or on black, which is unlit on the player."""
+    ground = rgba("#000000" if dark else color)
     if name.startswith("own:") and known(name):
         raw = base64.urlsafe_b64decode(name[4:] + "=" * (-len(name) % 4))
         if len(raw) == 768:  # from before see-through parts were kept
             dots = [raw[i:i + 3] + b"\xff" for i in range(0, 768, 3)]
         else:
-            under = rgba(color)
-            dots = [bytes((v * raw[i + 3] + w * (255 - raw[i + 3])) // 255 for v, w in zip(raw[i:i + 3], under)) + b"\xff"
+            dots = [bytes((v * raw[i + 3] + w * (255 - raw[i + 3])) // 255 for v, w in zip(raw[i:i + 3], ground)) + b"\xff"
                     for i in range(0, 1024, 4)]
         return png([dots[y:y + 16] for y in range(0, 256, 16)])
-    ground = rgba(color)
-    shade = bytes(int(v * .35) for v in ground[:3]) + b"\xff"
+    shade = rgba(color) if dark else bytes(int(v * .35) for v in ground[:3]) + b"\xff"  # a dark shade is lost on black
     rows = PICTURES.get(name) or LETTERS.get(name.upper()) or LETTERS["?"]
     return png(stamp([[ground] * 16 for _ in range(16)], rows, {"#": b"\xff" * 4, "o": shade}))
 

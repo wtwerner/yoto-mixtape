@@ -682,7 +682,7 @@ def upload(path, sha, length):
 
 
 def icon(s, show, tries=6):
-    image = pictures.picture(show["icon"], show["color"])
+    image = pictures.picture(show["icon"], show["color"], pictures.dark(show))
     key = hashlib.sha256(image).hexdigest()[:16]  # by its looks, so a redrawn picture is sent again
     if key not in s["icons"]:
         try:

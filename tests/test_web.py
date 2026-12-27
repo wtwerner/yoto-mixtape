@@ -267,7 +267,27 @@ class Shows(Web):
         self.assertEqual((self.on()["shows"][0]["icon"], self.W.icons), (mine, icons + 1))
         for bad in ("own:", mine[:-1], mine + "A", mine[:-1] + "+", mine[:-1] + "\n"):
             save(400, bad)
-        self.assertEqual(self.http("GET", f"/icon.png?g={mine}&c=112233").body, pictures.picture(mine, "#112233"))
+        for dark, more in ((False, ""), (True, "&dark=1")):
+            self.assertEqual(self.http("GET", f"/icon.png?g={mine}&c=112233{more}").body, pictures.picture(mine, "#112233", dark))
+
+    def test_background(self):
+        self.fill()
+        mine = "own:" + "AbC_" * 256 + "A" * 342  # with see-through parts
+        shown = lambda: json.loads(self.http("GET", "/api/state").body)["cards"][0]["shows"][0]["dark"]
+        save = lambda code=200, **b: self.do("show_save", code, **{**dict(card="main", show="A", name="A", icon="A", color="#112233"), **b})
+        self.assertFalse(shown())  # a plain picture needs its color
+        save(icon=mine)
+        self.assertTrue(shown())  # one like Yoto's is drawn for black
+        icons = self.W.icons
+        save(icon=mine, dark=False)
+        self.assertEqual((shown(), self.W.icons), (False, icons + 1))  # and the player gets the new look
+        save(icon="A", dark=True)
+        self.assertTrue(shown())
+        save(400, dark="yes")
+        looks = [pictures.picture(x, "#e8772e", dark) for x in ("question", mine) for dark in (False, True)]
+        self.assertEqual(len(set(looks)), 4)
+        self.assertNotEqual(pictures.picture("question", "#e8772e", True), pictures.picture("question", "#2f7de1", True))  # still its color
+        self.assertEqual(pictures.picture(mine, "#e8772e", True), pictures.picture(mine, "#2f7de1", True))
 
     def test_cover(self):
         get = lambda show="A": self.http("GET", "/cover?show=" + show)

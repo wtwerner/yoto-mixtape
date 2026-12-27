@@ -76,7 +76,7 @@ const date = (t) => new Date(t * 1000).toLocaleDateString(undefined, { month: "s
 const clock = (hour) => new Date(2000, 0, 1, hour).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const view = () => (location.hash.slice(1) || "card").split("/")[0];
 const card = () => ui.state.cards.find((c) => c.id === ui.card) || ui.state.cards[0];
-const icon = (x, props) => h("img", { src: `/icon.png?g=${encodeURIComponent(x ? x.icon : "?")}&c=${(x ? x.color : "#888888").slice(1)}`,
+const icon = (x, props) => h("img", { src: `/icon.png?g=${encodeURIComponent(x ? x.icon : "?")}&c=${(x ? x.color : "#888888").slice(1)}${x && x.dark ? "&dark=1" : ""}`,
   alt: "", width: 32, height: 32, ...props });
 const showOf = (c, id) => c.shows.find((x) => x.id === id);
 
@@ -431,15 +431,21 @@ function shrink(image) {
 }
 
 function editor(c, x) {
-  const mine = x.icon.startsWith("own:"), names = ui.state.pictures;
-  const drawn = (name, color) => `url("${icon({ icon: name, color }).src}")`;
-  const choice = (v, label, checked, color = x.color) => h("input", { type: "radio", name: "icon", value: v, checked, "aria-label": label, title: label,
-    style: { "background-image": drawn(v, color) } });
+  const isOwn = (v) => v.startsWith("own:"), mine = isOwn(x.icon), names = ui.state.pictures;
+  let { color, dark } = x, last = mine;
+  // Plain pictures to choose from are on the color and all others on black, unless the background was chosen.
+  const drawn = (name) => `url("${icon({ icon: name, color, dark: isOwn(name) === last ? dark : isOwn(name) }).src}")`;
+  const choice = (v, label, checked) => h("input", { type: "radio", name: "icon", value: v, checked, "aria-label": label, title: label,
+    style: { "background-image": drawn(v) } });
   const own = choice(mine ? x.icon : "", "Chosen", mine), ownLabel = h("label", { hidden: !mine }, own);
   const preview = icon(x, { class: "icon", width: 64, height: 64 });
   const redraw = (f) => {
-    preview.src = icon({ icon: f.icon.value, color: f.color.value }).src;
-    for (const r of f.icon) if (r.value) r.style.setProperty("background-image", drawn(r.value, f.color.value));
+    const kind = isOwn(f.icon.value);
+    if (kind !== last) f.ground.value = kind ? "black" : "color";  // another kind of picture starts with what suits it
+    [color, dark, last] = [f.color.value, f.ground.value === "black", kind];
+    f.style.setProperty("--ground", color);
+    preview.src = icon({ icon: f.icon.value, color, dark }).src;
+    for (const r of f.icon) if (r.value) r.style.setProperty("background-image", drawn(r.value));
   };
   const keep = (v) => { own.value = v; own.checked = true; ownLabel.hidden = false; };
   const use = async (button, get) => {
@@ -462,7 +468,7 @@ function editor(c, x) {
     try {
       const { results } = await call("picture_search", { q: wanted.value, name: x.name }), chosen = found.querySelector(":checked");
       if (chosen) { keep(chosen.value); redraw(look.form); }
-      found.replaceChildren(...results.map((r) => h("label", {}, choice(r.icon, r.words, false, look.form.color.value))));
+      found.replaceChildren(...results.map((r) => h("label", {}, choice(r.icon, r.words, false))));
       found.hidden = !results.length;
       nothing.hidden = first || !!results.length;
     } catch (err) {
@@ -477,7 +483,8 @@ function editor(c, x) {
   const colors = ui.state.colors.includes(x.color) ? ui.state.colors : [x.color, ...ui.state.colors];
 
   async function save(f, rss) {
-    if (await act(f, "show_save", { card: c.id, show: x.id, name: f.name.value, icon: f.icon.value, color: f.color.value, rss }, "Show saved")) {
+    if (await act(f, "show_save", { card: c.id, show: x.id, name: f.name.value, icon: f.icon.value, color: f.color.value,
+      dark: f.ground.value === "black", rss }, "Show saved")) {
       ui.edit = "";
       draw();
     }
@@ -495,7 +502,7 @@ function editor(c, x) {
     button.disabled = false;
   }
 
-  return h("form", { oninput: (e) => { if (e.target.name === "icon" || e.target.name === "color") redraw(e.currentTarget); }, onsubmit: submit },
+  return h("form", { oninput: (e) => { if (["icon", "color", "ground"].includes(e.target.name)) redraw(e.currentTarget); }, onsubmit: submit, style: { "--ground": x.color } },
     h("div", { class: "pair" },
       h("label", {}, "Name", h("input", { name: "name", value: x.name, required: true, maxlength: 100, "data-k": "name" })),
       h("label", {}, "New RSS link", h("input", { name: "rss", inputmode: "url", autocomplete: "off", maxlength: 2000, placeholder: `Now from ${x.site}` }))),
@@ -509,6 +516,8 @@ function editor(c, x) {
     h("div", { class: "find" }, h("label", {}, "Picture", wanted), look), nothing, found, plain,
     h("fieldset", { class: "swatches" }, h("legend", {}, "Color"), colors.map((v) =>
       h("label", {}, h("input", { type: "radio", name: "color", value: v, checked: v === x.color, "aria-label": v, style: { "--c": v } })))),
+    h("fieldset", { class: "swatches" }, h("legend", {}, "Background"), [["black", "Black", "#000000"], ["color", "Its color", "var(--ground)"]].map(([v, label, c]) =>
+      h("label", {}, h("input", { type: "radio", name: "ground", value: v, checked: (v === "black") === x.dark, "aria-label": label, title: label, style: { "--c": c } })))),
     h("div", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Save show"),
       h("button", { type: "button", onclick: (e) => {
         const b = e.currentTarget;
