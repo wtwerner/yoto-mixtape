@@ -77,7 +77,7 @@ class Cards(Web):
         self.assertNotIn("url", eps[0])
         notes = {e["title"]: (e["can"], e["note"]) for e in eps if e["note"]}
         self.assertTrue(notes["Trailer: new season"][0] and not notes["long"][0])
-        e = next(e for e in eps if not e["where"])
+        e, other = [e for e in eps if not e["where"] and not e["note"]][:2]  # what is on the card differs each time
         for _ in range(2):
             self.do("episode_add", card="main", id=e["id"], show="A", title=e["title"])
         self.assertEqual([q["id"] for q in self.on()["queue"]], [e["id"]])
@@ -86,9 +86,9 @@ class Cards(Web):
         self.assertEqual(self.titles()[0], "A: " + e["title"])
         self.assertGreater(kick, 0)
         self.do("episode_add", 400, card="main", id=e["id"], show="A", title="x")
-        self.do("episode_block", card="main", id="A|A25", title="x", on=True)
+        self.do("episode_block", card="main", id=other["id"], title="x", on=True)
         where = {e["id"]: e["where"] for e in self.do("episode_list", card="main", show="A")["episodes"]}
-        self.assertEqual((where[e["id"]], where["A|A25"]), ("card", "blocked"))
+        self.assertEqual((where[e["id"]], where[other["id"]]), ("card", "blocked"))
 
     def test_next_up(self):
         self.fill()
@@ -236,6 +236,50 @@ class Shows(Web):
         self.assertNotIn("A", [x["id"] for x in self.on()["shows"]])
         self.swap(1)
         self.assertFalse(any(t.startswith("Alpha") for t in self.titles()))
+
+    def test_change_a_link(self):
+        self.fill()
+        save = lambda code=200, **b: self.do("show_save", code, **{**dict(card="main", show="A", name="A", icon="A", color="#112233"), **b})
+        before, keys, calls = m.playlist("main")["shows"][0], self.keys(), len(self.W.patches)
+        for bad in (f"{BASE}/rss/bad", f"{BASE}/rss/B", f"{BASE}/rss/refused", "http://127.0.0.1:1/x"):  # no feed, taken, MinusPod won't, gone
+            save(400, rss=bad, name="Other")
+            self.assertEqual(m.playlist("main")["shows"][0], before)
+        self.assertEqual(self.W.feeds["a"]["sourceUrl"], f"{BASE}/rss/A")
+        save(rss=before["rss"])
+        self.assertEqual(len(self.W.patches), calls + 1)  # only the refused one: the same link again is no change
+        save(rss=f"{BASE}/rss/moved?key=SECRET")
+        x = m.playlist("main")["shows"][0]
+        self.assertEqual((x["id"], x["feed"], x["rss"]), ("A", "a", f"{BASE}/rss/moved?key=SECRET"))
+        self.assertEqual(self.W.feeds["a"]["sourceUrl"], x["rss"])
+        self.assertEqual(self.keys(), keys)  # same episodes, same places
+        self.assertEqual(self.on()["shows"][0]["site"], "127.0.0.1")
+        self.assertNotIn("SECRET", json.dumps(self.see()))
+        save()
+        self.assertEqual(m.playlist("main")["shows"][0]["rss"], x["rss"])  # left empty, it stays
+        self.W.feeds["a"]["sourceUrl"] = f"{BASE}/rss/fixed"
+        save(rss=f"{BASE}/rss/fixed")  # already changed in MinusPod
+
+    def test_a_picture_of_its_own(self):
+        self.fill()
+        mine, icons = "own:" + "AbC_" * 256, self.W.icons
+        save = lambda code, icon: self.do("show_save", code, card="main", show="A", name="A", icon=icon, color="#112233")
+        save(200, mine)
+        self.assertEqual((self.on()["shows"][0]["icon"], self.W.icons), (mine, icons + 1))
+        for bad in ("own:", mine[:-1], mine + "A", mine[:-1] + "+", mine[:-1] + "\n"):
+            save(400, bad)
+        self.assertEqual(self.http("GET", f"/icon.png?g={mine}&c=112233").body, pictures.picture(mine, "#112233"))
+
+    def test_cover(self):
+        get = lambda show="A": self.http("GET", "/cover?show=" + show)
+        self.assertEqual(get().status, 404)
+        self.W.cover = b"<svg onload=alert(1)>"
+        self.assertEqual(get().status, 404)  # pictures only
+        self.W.cover = b"\xff\xd8\xffjpeg"
+        r = get()
+        self.assertEqual((r.status, r.getheader("Content-Type"), r.body), (200, "image/jpeg", self.W.cover))
+        self.assertEqual(get("nope").status, 404)
+        with m.editing("secrets") as k: k.update(password="set")
+        self.assertEqual(get().status, 401)
 
     def test_uses_the_feed_minuspod_already_has(self):
         self.W.feeds["mine"] = {"slug": "mine", "sourceUrl": f"{BASE}/rss/dup", "feedUrl": "http://x/mine?key=K"}

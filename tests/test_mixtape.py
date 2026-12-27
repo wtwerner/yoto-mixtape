@@ -1,5 +1,5 @@
 """Filling, swapping, refusing ads, and recovering. Run: python3 -m unittest discover -s tests"""
-import collections, os, threading, time, unittest
+import collections, os, re, threading, time, unittest
 from unittest import mock
 
 
@@ -675,7 +675,7 @@ class Trouble(Case):
         with mock.patch.object(m, "pick", self.first_gone(m.pick)):
             self.swap(2)
         msg, now = self.W.discord[-1], self.titles()
-        self.assertEqual({t for t in old if t in msg.split("Off the card:")[1]}, set(old) - set(now))
+        self.assertEqual({t for t in old if re.search(re.escape(t) + r"(?!\d)", msg.split("Off the card:")[1])}, set(old) - set(now))
         self.assertIn("Skipped:", msg); self.assertIn("MinusPod gave up on it", msg)
         self.assertNotIn("still missing", msg)
 

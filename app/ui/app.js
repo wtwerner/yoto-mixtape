@@ -3,7 +3,7 @@
 
 const $ = (id) => document.getElementById(id);
 const ui = { state: null, seen: "", card: localStorage.card || "", query: "", results: null, open: "", episodes: null,
-             filter: "", more: 40, order: null, timer: 0, link: "", locked: false, client: "" };
+             filter: "", more: 40, order: null, timer: 0, link: "", edit: "", locked: false, client: "" };
 
 function h(tag, props, ...kids) {
   const e = document.createElement(tag);
@@ -62,7 +62,7 @@ async function load(force) {
   const steady = ({ left, done, takes, ...x }) => x;  // these change all the time, so live() puts them in place
   const seen = JSON.stringify([s.cards, steady(s.now), steady(s.beside), s.problem, s.ready, s.settings, s.now.id && s.time]);
   const typing = $("main").contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
-  const settled = view() === "settings" ? wasReady !== JSON.stringify(s.ready) : seen !== ui.seen && !typing && !(view() === "shows" && ui.lookOpen);
+  const settled = view() === "settings" ? wasReady !== JSON.stringify(s.ready) : seen !== ui.seen && !typing && !(view() === "shows" && ui.edit);
   if (force || settled) { ui.seen = seen; draw(); } else live();
 }
 
@@ -362,16 +362,19 @@ function result(c, r) {
 }
 
 function show(c, x) {
-  const on = c.card.filter((e) => e.show === x.id).length, open = ui.open === x.id;
+  const on = c.card.filter((e) => e.show === x.id).length, open = ui.open === x.id, edit = ui.edit === x.id;
   return h("li", {}, icon(x),
     h("div", {}, h("div", { class: "title" }, x.name), h("div", { class: "soft small" }, on ? `${on} on the card` : "Not on the card yet")),
-    h("div", { class: "actions" }, h("button", { "data-k": "open" + x.id, "aria-expanded": String(open), onclick: () => toggle(c, x) }, open ? "Close" : "Episodes")),
-    open && h("div", { class: "wide open" }, episodesOf(c, x), look(c, x)));
+    h("div", { class: "actions" }, h("button", { "data-k": "open" + x.id, "aria-expanded": String(open), onclick: () => toggle(c, x) }, open ? "Close" : "Episodes"),
+      h("button", { "data-k": "edit" + x.id, "aria-expanded": String(edit), "aria-label": `${edit ? "Close" : "Edit"} ${x.name}`,
+        onclick: () => { Object.assign(ui, { edit: edit ? "" : x.id, open: "" }); draw(); } }, edit ? "Close" : "Edit")),
+    open && h("div", { class: "wide open" }, episodesOf(c, x)),
+    edit && h("div", { class: "wide open" }, editor(c, x)));
 }
 
 async function toggle(c, x) {
   ui.open = ui.open === x.id ? "" : x.id;
-  Object.assign(ui, { episodes: null, filter: "", more: 40, lookOpen: "" });
+  Object.assign(ui, { episodes: null, filter: "", more: 40, edit: "" });
   draw();
   if (ui.open) await fetchEpisodes(c, x);
 }
@@ -414,36 +417,90 @@ function episodesOf(c, x) {
     found.length > ui.more && h("button", { "data-k": "more", onclick: () => { ui.more += 100; draw(); } }, "Show more"));
 }
 
-function look(c, x) {
-  const preview = icon(x, { class: "icon", width: 64, height: 64 });
+// An image as the player will show it: its middle square, 16 by 16. Halved step by step, so no part is skipped.
+function shrink(image, color) {
+  let size = Math.min(image.width, image.height), left = (image.width - size) / 2, top = (image.height - size) / 2, from = image, g;
+  do {
+    const to = Math.max(16, Math.ceil(size / 2)), canvas = h("canvas", { width: to, height: to });
+    g = canvas.getContext("2d");
+    g.fillStyle = color;  // shows where the image is see-through
+    g.fillRect(0, 0, to, to);
+    g.imageSmoothingQuality = "high";
+    g.drawImage(from, left, top, size, size, 0, 0, to, to);
+    [from, size, left, top] = [canvas, to, 0, 0];
+  } while (size > 16);
+  const dots = [...g.getImageData(0, 0, 16, 16).data].filter((_, n) => n % 4 < 3);
+  return "own:" + btoa(String.fromCharCode(...dots)).replaceAll("+", "-").replaceAll("/", "_");
+}
+
+function editor(c, x) {
+  const mine = x.icon.startsWith("own:"), names = ui.state.pictures;
+  let image = null;  // the one just chosen, to draw again on another colour
   const drawn = (name, color) => `url("${icon({ icon: name, color }).src}")`;
+  const choice = (v, label) => h("input", { type: "radio", name: "icon", value: v, checked: v === x.icon, "aria-label": label, title: label,
+    style: { "background-image": drawn(v, x.color) } });
+  const own = choice(mine ? x.icon : "", "Your image"), ownLabel = h("label", { hidden: !mine }, own);
+  const preview = icon(x, { class: "icon", width: 64, height: 64 });
   const redraw = (f) => {
+    if (image) own.value = shrink(image, f.color.value);
     preview.src = icon({ icon: f.icon.value, color: f.color.value }).src;
     for (const r of f.icon) r.style.setProperty("background-image", drawn(r.value, f.color.value));
   };
-  const pictures = ui.state.pictures.includes(x.icon) ? ui.state.pictures : [x.icon, ...ui.state.pictures];
+  const use = async (button, get) => {
+    const f = button.form;
+    button.disabled = true;
+    try {
+      image = await createImageBitmap(await get());
+      ownLabel.hidden = false;
+      own.checked = true;
+      redraw(f);
+    } catch { toast("That image can't be used", true); }
+    button.disabled = false;
+  };
+  const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true,
+    onchange: () => file.files[0] && use(file, () => file.files[0]) });
   const colors = ui.state.colors.includes(x.color) ? ui.state.colors : [x.color, ...ui.state.colors];
-  return h("details", { open: ui.lookOpen === x.id, ontoggle: (e) => { ui.lookOpen = e.currentTarget.open ? x.id : ""; } },
-    h("summary", {}, "Edit show"),
-    h("form", { style: { "margin-top": "1rem" }, oninput: (e) => redraw(e.currentTarget), onsubmit: (e) => {
-      e.preventDefault();
-      const f = e.currentTarget;
-      act(f, "show_save", { card: c.id, show: x.id, name: f.name.value, icon: f.icon.value, color: f.color.value }, "Show saved");
-    } },
-      h("div", { class: "pair" },
-        h("label", {}, "Name", h("input", { name: "name", value: x.name, required: true, maxlength: 100 })),
-        preview),
-      h("fieldset", { class: "swatches" }, h("legend", {}, "Picture"), pictures.map((v) =>
-        h("label", {}, h("input", { type: "radio", name: "icon", value: v, checked: v === x.icon, "aria-label": v, title: v,
-          style: { "background-image": drawn(v, x.color) } })))),
-      h("fieldset", { class: "swatches" }, h("legend", {}, "Colour"), colors.map((v) =>
-        h("label", {}, h("input", { type: "radio", name: "color", value: v, checked: v === x.color, "aria-label": v, style: { "--c": v } })))),
-      h("div", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Save show"),
-        h("button", { type: "button", onclick: (e) => {
-          const b = e.currentTarget;
-          ask(`Remove ${x.name}?`, ["Its episodes come off at the next change, except kept ones."],
-            [["Remove show", () => act(b, "show_remove", { card: c.id, show: x.id }, "Show removed")]]);
-        } }, "Remove show"))));
+
+  async function save(f, rss) {
+    if (await act(f, "show_save", { card: c.id, show: x.id, name: f.name.value, icon: f.icon.value, color: f.color.value, rss }, "Show saved")) {
+      ui.edit = "";
+      draw();
+    }
+  }
+  async function submit(e) {
+    e.preventDefault();
+    const f = e.currentTarget, button = f.querySelector("[type=submit]"), typed = f.rss.value.trim();
+    if (!typed) return save(f, "");
+    const rss = /^https?:\/\//i.test(typed) ? typed : "https://" + typed;
+    button.disabled = true;
+    try {
+      const [r] = (await call("show_search", { q: rss })).results;
+      ask("Use this feed?", [`${r.name} · ${plural(r.count, "episode")}`], [["Change link", () => save(f, rss)]]);
+    } catch (err) { toast(err.message, true); }
+    button.disabled = false;
+  }
+
+  return h("form", { oninput: (e) => { if (e.target.name === "icon" || e.target.name === "color") redraw(e.currentTarget); }, onsubmit: submit },
+    h("div", { class: "pair" },
+      h("label", {}, "Name", h("input", { name: "name", value: x.name, required: true, maxlength: 100, "data-k": "name" })),
+      h("label", {}, "New RSS link", h("input", { name: "rss", inputmode: "url", autocomplete: "off", maxlength: 2000, placeholder: `Now from ${x.site}` }))),
+    h("fieldset", { class: "swatches" }, h("legend", {}, "Picture"), ownLabel,
+      (names.includes(x.icon) || mine ? names : [x.icon, ...names]).map((v) => h("label", {}, choice(v, v)))),
+    h("div", { class: "actions" }, preview,
+      h("button", { type: "button", onclick: (e) => use(e.currentTarget, async () => {
+        const r = await fetch("/cover?show=" + encodeURIComponent(x.id));
+        if (!r.ok) throw new Error("no cover");
+        return r.blob();
+      }) }, "Use the cover"),
+      h("button", { type: "button", onclick: () => file.click() }, "Choose an image"), file),
+    h("fieldset", { class: "swatches" }, h("legend", {}, "Colour"), colors.map((v) =>
+      h("label", {}, h("input", { type: "radio", name: "color", value: v, checked: v === x.color, "aria-label": v, style: { "--c": v } })))),
+    h("div", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Save show"),
+      h("button", { type: "button", onclick: (e) => {
+        const b = e.currentTarget;
+        ask(`Remove ${x.name}?`, ["Its episodes come off at the next change, except kept ones."],
+          [["Remove show", () => act(b, "show_remove", { card: c.id, show: x.id }, "Show removed")]]);
+      } }, "Remove show")));
 }
 
 // ---------------------------------------------------------------- settings
@@ -570,7 +627,7 @@ function loginView() {
 
 function choose(id, hash) {
   ui.card = localStorage.card = id;
-  Object.assign(ui, { open: "", lookOpen: "", episodes: null, results: null, order: null });
+  Object.assign(ui, { open: "", edit: "", episodes: null, results: null, order: null });
   if (hash && location.hash !== hash) location.hash = hash; else draw();
 }
 

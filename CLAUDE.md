@@ -18,9 +18,10 @@ Podcast RSS -> MinusPod (transcribes, cuts ads) -> `app/mixtape.py` (picks, chec
 - While one episode is sent to Yoto, `beside()` has MinusPod start on the next. It is only a head start: that episode is still fetched and inspected in its turn.
 - Nothing is automatic until someone fills the card the first time.
 - Auto-process stays off in MinusPod, so only picked episodes cost anything.
-- Secrets go into the page but never come out, and that includes feed links, which contain a key. A saved token is never sent to a new address.
+- Secrets go into the page but never come out, and that includes feed links, which contain a key. A saved token is never sent to a new address. Of a show's feed link the page only gets the site's name.
 - Words on the page: as few as possible, for a parent, not a developer. Short facts joined by " · ", a symbol where it is clear (✓ ★ ✕, with an `aria-label`), and one term for each thing: Removing ads, Ready, Waiting, Next up.
-- Shows are told apart by picture first, colour second (`pictures.py`): a child can't read letters, and two shows often share one. A new show never gets a picture already on the card. Pictures reach Yoto by the hash of their pixels, so a redrawn one is sent again.
+- Shows are told apart by picture first, colour second (`pictures.py`): a child can't read letters, and two shows often share one. A new show never gets a picture already on the card. Pictures reach Yoto by the hash of their pixels, so a redrawn one is sent again. An image of someone's own is shrunk in the browser (`shrink()`) and kept in the show's `icon` as pixels.
+- Changing a show's link changes its feed's source in MinusPod (`move_feed()`), never the feed's slug or the show's `id`, so the card and the history stay.
 - `/api/summary` works without the password, so it only ever holds counts, a date and a status.
 - The page shows feed text as text, never HTML. Keep the CSP, the `X-Mixtape` header check and the host check.
 - Standard library and plain JavaScript only: no dependencies, no build step.

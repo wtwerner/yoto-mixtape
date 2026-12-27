@@ -118,7 +118,8 @@ def state(_=None):
         cards.append({
             **pl, "title": p["title"], "linked": bool(p["card_id"]), "started": p["started"], "want": p["want"],
             "next_at": m.next_due(pl, now) if p["started"] else "",
-            "shows": [{a: x[a] for a in ("id", "name", "icon", "color")} for x in pl["shows"]],
+            "shows": [{**{a: x[a] for a in ("id", "name", "icon", "color")}, "site": urllib.parse.urlsplit(x["rss"]).hostname or ""}
+                      for x in pl["shows"]],  # only the site: the link itself may hold a key
             "card": [{**episode(i, p["library"][i]), "duration": p["library"][i]["duration"],
                       "added": p["library"][i].get("added", 0), "keep": i in p["keep"], "leaving": i in going}
                      for i in p["card"]],
@@ -422,24 +423,32 @@ def show_add(b):
 
 
 def show_save(b):
-    name, glyph, color = text(b, "name", 100), text(b, "icon", 20), text(b, "color", 7).lower()
-    if glyph not in pictures.PICTURES and glyph not in pictures.LETTERS:
+    name, glyph, color = text(b, "name", 100), text(b, "icon", 1100), text(b, "color", 7).lower()
+    if not pictures.known(glyph):
         raise Bad("Choose a picture.")
     if not re.fullmatch(r"#[0-9a-f]{6}", color):
         raise Bad("Choose a colour.")
-    sid = b.get("show")
+    sid, rss, conf = b.get("show"), link(b, "rss", need=False), m.config()
+    x = show_of(find(conf, b.get("card")), sid)
+    if rss and rss != x["rss"]:
+        if any(y["id"] != sid and same_link(y["rss"], rss) for pl in conf["playlists"] for y in pl["shows"]):
+            raise Bad("Another show already uses that link.")
+        look(rss)
+        m.move_feed(x, rss)
     with m.editing("config") as conf:
         show_of(find(conf, b.get("card")), sid)
         cards = [pl["id"] for pl in conf["playlists"] for x in pl["shows"] if x["id"] == sid]
         for pl in conf["playlists"]:
             for x in pl["shows"]:
                 if x["id"] == sid:
-                    x.update(name=name, icon=glyph, color=color)
+                    x.update(name=name, icon=glyph, color=color, rss=rss or x["rss"])
     s = m.load()
     for pid in cards:
         p = m.on(s, pid)
         if any(p["library"][i]["show"] == sid for i in p["card"]):
             change(pid, lambda p: None)
+        elif rss:
+            change(pid, lambda p: None, republish=False)  # look for new episodes
 
 
 def show_remove(b):
@@ -618,6 +627,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, pictures.logo("#1f2547" if path == "/touch.png" else None), "image/png", Cache_Control="max-age=86400")
         if path == "/api/summary":  # for a dashboard, which can't sign in: numbers only, no names
             return self.send(200, summary())
+        if path == "/cover":  # from here rather than MinusPod, as a page may only read the pixels of its own pictures
+            if not signed_in(self.headers.get("Cookie")):
+                return self.send(401, {"error": "Enter the password.", "login": True})
+            sid = dict(urllib.parse.parse_qsl(query)).get("show")
+            x = next((x for pl in m.config()["playlists"] for x in pl["shows"] if x["id"] == sid), None)
+            try:
+                data, kind = m.cover(x) if x else (b"", None)
+            except OSError:
+                kind = None
+            return self.send(200, data, kind) if kind else self.send(404, {"error": "This show has no cover."})
         if path == "/callback":  # Yoto's sign-in lands here when the browser is on this machine; its state code proves it's ours
             try:
                 m.yoto_finish(self.path)

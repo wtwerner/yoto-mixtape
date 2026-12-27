@@ -2,9 +2,9 @@
 
 `#` is white, `o` a dark shade of the show's colour, `.` the colour itself. Up to 14x14, centred. The words after
 the name are what a new show's own name is searched for, top to bottom, so the more telling ones come first.
-A show can have a letter instead.
+A show can have a letter instead, or a picture of its own: `own:` and 16x16 RGB pixels in base64, made by the page.
 """
-import struct, zlib
+import base64, re, struct, zlib
 
 ART = """\
 question why question ask curious wonder
@@ -699,8 +699,16 @@ def stamp(px, rows, inks):
     return px
 
 
+def known(name):
+    return name in PICTURES or name in LETTERS or bool(re.fullmatch(r"own:[A-Za-z0-9_-]{1024}", name))
+
+
 def picture(name, color):
     """A show's 16x16 picture. Its shape and its colour both tell it apart."""
+    if name.startswith("own:") and known(name):
+        raw = base64.urlsafe_b64decode(name[4:])
+        dots = [raw[i:i + 3] + b"\xff" for i in range(0, 768, 3)]
+        return png([dots[y:y + 16] for y in range(0, 256, 16)])
     ground = rgba(color)
     shade = bytes(int(v * .35) for v in ground[:3]) + b"\xff"
     rows = PICTURES.get(name) or LETTERS.get(name.upper()) or LETTERS["?"]

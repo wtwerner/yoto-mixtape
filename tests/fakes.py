@@ -11,7 +11,7 @@ class World:
     def __init__(self):
         self.cards, self.hits, self.uploads, self.feeds = {}, {}, {}, {}
         self.mode, self.detail, self.discord, self.patches = {}, {}, [], []
-        self.pings = 0
+        self.pings, self.cover = 0, b""
         self.refresh, self.icons, self.renewals = "r0", 0, 0
         self.yoto_down, self.gate = False, None
         self.expires, self.dur, self.auth_fail, self.icon_fail, self.upload_fail = 3600, 1500, False, False, set()
@@ -40,7 +40,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         slug = self.path.split("/")[-1]
         W.patches.append(slug)
-        W.feeds[slug].update(json.loads(self.body()))
+        o = json.loads(self.body())
+        if "refused" in o.get("sourceUrl", "") or o == {"sourceUrl": W.feeds[slug]["sourceUrl"]}:
+            return self.js({"error": "no"}, 400)
+        W.feeds[slug].update(o)
         self.js({})
 
     def do_POST(self):
@@ -99,6 +102,8 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/ping":
             W.pings += 1
             return self.out(200)
+        if p.endswith("/artwork"):  # needs no token
+            return self.out(200, W.cover) if W.cover else self.js({}, 404)
         if p.startswith("/api/v1/"):
             if self.headers["Authorization"] != "Bearer mp_ok":
                 return self.js({}, 401)

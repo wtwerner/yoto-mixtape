@@ -31,6 +31,7 @@ MAX_TRACK, MIN_TRACK = 60 * 60, 4 * 60
 MAX_BYTES = 100_000_000
 GAP, USUAL = 10 * 60, 25 * 60                # less room than this counts as full; a guess when a length is unknown
 MAX_FEED = 40_000_000
+MAX_COVER = 20_000_000
 FORGIVE = 14 * 86400                          # a failed episode gets another chance after this
 REPLAN = 6 * 3600                             # how often to look for new releases to put in "Next up"
 MISSES = 6                                    # planned episodes that may fail before the rest wait for their turn
@@ -364,6 +365,27 @@ def feeds(shows, must=False, **kw):
             continue  # leave the show out rather than risk its ads
         out[x["id"]] = f["feedUrl"]
     return out
+
+
+def move_feed(show, rss):
+    """Have MinusPod read a show from another address. Its episodes, and what was cut from them, stay."""
+    f = next((f for f in minuspod("GET", "/feeds", tries=2, timeout=30)["feeds"] if f["slug"] == show["feed"]), None)
+    if f and f.get("sourceUrl") != rss:  # it refuses a change that changes nothing
+        try:
+            minuspod("PATCH", "/feeds/" + show["feed"], {"sourceUrl": rss}, tries=1, timeout=90)  # it reads the feed first
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise
+            raise Stop("MinusPod can't read that feed, so the link was not changed.")
+
+
+def cover(show):
+    """The podcast's own cover, as MinusPod keeps it, with its type. Nothing but a picture gets through."""
+    with plain.open(urllib.request.Request(f"{config()['minuspod_url']}/api/v1/feeds/{show['feed']}/artwork",
+                                           headers={"User-Agent": UA}), timeout=20) as r:
+        data = r.read(MAX_COVER)
+    kinds = ((b"\x89PNG\r\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF8", "gif"), (b"RIFF", "webp"))
+    return data, next(("image/" + kind for start, kind in kinds if data.startswith(start)), None)
 
 
 def local(url):

@@ -7,7 +7,7 @@ Keeps a Yoto Make Your Own card stocked with podcast episodes, with the ads cut 
 You manage it in a web page on your own network:
 
 - **Card:** see what's on it and what goes on next. Reorder, remove, swap one episode for another, or keep a favourite for good.
-- **Shows:** search for podcasts or paste an RSS link, and pick single episodes, for now or for the next change. Each show has its own picture, which also appears on the player.
+- **Shows:** search for podcasts or paste an RSS link, and pick single episodes, for now or for the next change. Each show has its own picture, which also appears on the player: one of 45, the podcast's cover or an image of yours. Its name and RSS link can be changed too.
 - **Settings:** how many episodes, how often they change, sign-ins, alerts and a password. You can run more than one card.
 
 [MinusPod](https://github.com/ttlequals0/MinusPod) transcribes each episode and cuts the ads. Mixtape picks the episodes, checks the result, uploads it to your Yoto library and updates the playlist. An episode that may still have an ad in it is left out, not played.
