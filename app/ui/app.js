@@ -126,7 +126,7 @@ function cardView(c) {
       h("ul", { class: "rows" }, c.skipped.map((e) => h("li", {},
         icon(showOf(c, e.show)),
         h("div", {}, h("div", { class: "title" }, e.title), h("div", { class: "soft small" }, `${date(e.t)} · ${e.why}`)),
-        h("div", { class: "actions" }, showOf(c, e.show) && ![...c.queue, ...c.next].some((q) => q.id === e.id) && (e.unsure
+        h("div", { class: "actions" }, showOf(c, e.show) && (e.unsure
           ? h("button", { "data-k": "check" + e.id, onclick: (ev) => check(ev.currentTarget, c, e) }, "Check")
           : h("button", { "data-k": "retry" + e.id, onclick: (ev) => act(ev.currentTarget, "episode_add",
             { card: c.id, id: e.id, show: e.show, title: e.title }, "Trying again") }, "Try again"))))))),
@@ -184,7 +184,7 @@ async function check(button, c, e) {
   d.replaceChildren(h("h2", {}, e.title),
     h("p", { class: "soft" }, { held: pieces.length > 1 ? "Are these ads?" : "Is this an ad?", clear: "Nothing left to check", busy: "MinusPod is working on it",
       gone: "Its ads have to be removed again", redo: "Its ads have to be removed again" }[what]),
-    pieces.length > 0 && h("ol", { class: "pieces" }, pieces.map(part)),
+    ...(pieces.length ? [h("ol", { class: "pieces" }, pieces.map(part))] : []),
     h("div", { class: "stack" }, ends, h("a", { class: "button quiet", href: (s.minuspod_web || s.minuspod_url) + "/ui/", target: "_blank", rel: "noreferrer" }, "Open MinusPod"),
       h("button", { type: "button", class: "quiet", onclick: () => d.close() }, "Cancel")));
   d.addEventListener("close", () => { quiet(); sound.removeAttribute("src"); sound.load(); }, { once: true });

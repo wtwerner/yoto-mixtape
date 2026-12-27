@@ -68,6 +68,9 @@ class Check(Web):
         self.held((10, 13))
         self.decide((10, 13, False), to="next")
         self.assertEqual((self.W.redone, [(q["id"], q["hand"]) for q in self.p()["next"] if q.get("hand")]), ([], [("A|A7", True)]))
+        self.assertEqual(self.on()["skipped"], [])  # picked again, so it is in one list only
+        self.do("episode_pass", card="main", id="A|A7")
+        self.assertEqual(len(self.on()["skipped"]), 1)
 
     def test_an_ad_still_held_stays_off(self):
         """Whatever was said here, the file is judged by what MinusPod says of it afterwards."""

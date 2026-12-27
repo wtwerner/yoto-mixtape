@@ -128,7 +128,8 @@ def state(_=None):
                       "length": q.get("length", 0), "hand": bool(q.get("hand")), "ready": bool(q.get("ready")), "later": n >= coming}
                      for n, q in enumerate(p["next"])],
             "skipped": sorted(({**episode(i, x), "why": x["why"], "t": x["t"], "unsure": x["unsure"]}
-                               for i, x in p["skipped"].items() if x["t"] > time.time() - m.FORGIVE),
+                               for i, x in p["skipped"].items() if x["t"] > time.time() - m.FORGIVE
+                               and all(q["id"] != i for q in p["queue"] + p["next"])),  # picked again: no longer left out
                               key=lambda x: -x["t"])[:20]})
     work = job(m.NOW)
     return {"cards": cards, "now": work, "beside": job(m.BESIDE) if m.BESIDE.get("id") != work.get("id") else {}, "problem": m.TROUBLE["problem"], "max_card": m.MAX_CARD,
