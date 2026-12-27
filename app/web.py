@@ -393,6 +393,11 @@ def show_add(b):
     found = look(link(b, "rss"))
     name = text(b, "name", 100, need=False) or found["name"]
     have = m.minuspod("GET", "/feeds", **QUICK)["feeds"]
+    try:
+        near = m.library_near(name)[:8]
+        yoto = m.library_dots([*pictures.YOTO.values(), *near])
+    except (OSError, ValueError, m.Stop):  # it's only for looks
+        near, yoto = [], {}
     with m.editing("config") as conf:
         pl = find(conf, b.get("card"))
         if any(same_link(x["rss"], found["rss"]) for x in pl["shows"]):
@@ -413,7 +418,8 @@ def show_add(b):
                 n += 1
                 feed = f"{m.slug(sid)}-{n}"
             taken = [x["color"] for x in pl["shows"]]
-            show = {"id": sid, "name": name, "feed": there or feed, "rss": found["rss"], "icon": pictures.suggest(name, [x["icon"] for x in pl["shows"]]),
+            show = {"id": sid, "name": name, "feed": there or feed, "rss": found["rss"],
+                    "icon": pictures.suggest(name, [x["icon"] for x in pl["shows"]], yoto, [yoto[i] for i in near if i in yoto]),
                     "color": min(m.COLORS, key=taken.count)}
         m.feeds([show], must=True, tries=2, timeout=90)  # MinusPod reads the whole feed first, so give it time
         pl["shows"].append(show)
@@ -423,7 +429,7 @@ def show_add(b):
 
 
 def show_save(b):
-    name, glyph, color = text(b, "name", 100), text(b, "icon", 1100), text(b, "color", 7).lower()
+    name, glyph, color = text(b, "name", 100), text(b, "icon", 1500), text(b, "color", 7).lower()
     if not pictures.known(glyph):
         raise Bad("Choose a picture.")
     if not re.fullmatch(r"#[0-9a-f]{6}", color):
@@ -449,6 +455,13 @@ def show_save(b):
             change(pid, lambda p: None)
         elif rss:
             change(pid, lambda p: None, republish=False)  # look for new episodes
+
+
+def picture_search(b):
+    """Yoto's own pictures. With no words to look for: those that fit the show's name, then one of each kind."""
+    q, name = text(b, "q", 100, need=False), text(b, "name", 100, need=False)
+    ids = m.library_find(q) if q else [*(pictures.YOTO.get(x) for x in pictures.fits(name)), *m.library_near(name)[:8], *pictures.YOTO.values()]
+    return {"results": [{"icon": dots, "words": " ".join(m.library()[i]["words"])} for i, dots in m.library_dots(ids).items()]}
 
 
 def show_remove(b):
@@ -573,7 +586,7 @@ def password_save(b):
 ACTIONS = {f.__name__: f for f in (
     card_add, card_delete, card_save, card_fill, card_stop, card_order, episode_list, episode_add, episode_next,
     episode_pass, episode_unqueue, episode_skip, episode_remove, episode_keep, episode_block, show_search, show_add, show_save, show_remove,
-    minuspod_connect, yoto_start, yoto_finish, ads_save, alerts_save, alerts_test, password_save, login)}
+    picture_search, minuspod_connect, yoto_start, yoto_finish, ads_save, alerts_save, alerts_test, password_save, login)}
 
 
 # ------------------------------------------------------------------ server

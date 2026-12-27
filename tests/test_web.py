@@ -1,8 +1,8 @@
 """The web page's API, over real HTTP. Run: python3 -m unittest discover -s tests"""
-import http.client, json, re, time, unittest, urllib.parse
+import base64, http.client, json, random, re, struct, time, unittest, urllib.parse, zlib
 from unittest import mock
 
-from fakes import BASE, Case, at, m, web
+from fakes import BASE, Case, World, at, m, web
 import pictures
 
 
@@ -281,6 +281,29 @@ class Shows(Web):
         with m.editing("secrets") as k: k.update(password="set")
         self.assertEqual(get().status, 401)
 
+    def test_yotos_own_pictures(self):
+        icon = lambda i: pictures.own(self.W.drawing(i))
+        find = lambda q, **b: [x["icon"] for x in self.do("picture_search", q=q, **b)["results"]]
+        self.assertEqual(find("Cats"), [icon("cat-2"), icon("cat-1")])  # the whole word first, and each picture once
+        self.assertEqual((find("cat kitten"), find("animal cat"), find("dragon"), find("!?")), ([icon("cat-2")], [icon("cat-2")], [], []))
+        self.assertEqual((find("odd"), find("file")), ([], []))  # pictures only, and never a file of this machine
+        self.assertEqual(self.do("picture_search", q="dog")["results"], [{"icon": icon("dog"), "words": "dog animal"}])
+        with mock.patch.dict(pictures.YOTO, {"paw": "dog", "owl": "cat-1"}, clear=True):
+            self.assertEqual(find("", name="Wise Ones"), [icon("cat-1"), icon("dog")])  # what fits the name comes first
+        self.assertEqual((self.W.hits["library"], self.W.hits["/icons/cat-2"]), (1, 1))
+        with m.editing("secrets") as k: k["tokens"] = {}
+        m.LIBRARY.update(t=0)
+        self.assertIn("Not connected to Yoto", self.do("picture_search", 400, q="cat")["error"])
+        with m.editing("secrets") as k: k.update(password="set")
+        self.do("picture_search", 401, q="cat")
+
+    def test_a_new_show_gets_one_of_yotos(self):
+        with mock.patch.dict(pictures.YOTO, {"owl": "dog"}, clear=True):
+            for name, want in (("Fresh", "star"), ("Owl Hour", pictures.own(self.W.drawing("dog"))),
+                               ("Caterpillars", pictures.own(self.W.drawing("cat-1")))):
+                self.do("show_add", card="main", rss=f"{BASE}/rss/{name.split()[0]}", name=name)
+                self.assertEqual((name, self.on()["shows"][-1]["icon"]), (name, want))
+
     def test_uses_the_feed_minuspod_already_has(self):
         self.W.feeds["mine"] = {"slug": "mine", "sourceUrl": f"{BASE}/rss/dup", "feedUrl": "http://x/mine?key=K"}
         self.W.feeds["taken"] = {"slug": "taken", "sourceUrl": "http://elsewhere/x", "feedUrl": "http://x/taken?key=K"}
@@ -403,6 +426,34 @@ class Pictures(unittest.TestCase):
                                   ("Brains On!", [], "brain"), ("Brains On!", ["brain"], "star"), ("Zed", ["star"], "mic"),
                                   ("Zed", list(pictures.PICTURES), "star")):
             self.assertEqual((name, pictures.suggest(name, taken)), (name, want))
+        yoto = {pictures.YOTO["owl"]: "own:owl", pictures.YOTO["star"]: "own:star"}
+        for name, taken, want in (("Owl Hour", [], "own:owl"), ("Owl Hour", ["own:owl"], "own:near"), ("Owl Hour", ["owl"], "own:near"),
+                                  ("But Why", [], "question"), ("Zed", ["own:near"], "own:star"), ("Zed", ["own:near", "star"], "mic")):
+            self.assertEqual((name, taken, pictures.suggest(name, taken, yoto, ["own:near"])), (name, taken, want))
+
+    def test_reads_every_kind_of_row(self):
+        px, rows, up = random.Random(1).randbytes(1024), b"", bytes(64)
+        for y in range(16):
+            row, kind = px[y * 64:y * 64 + 64], y % 5
+            left, corner = bytes(4) + row, bytes(4) + up
+            near = lambda a, b, c: min((a, b, c), key=lambda v: abs(a + b - c - v))
+            rows += bytes([kind]) + bytes((v - (0, a, b, (a + b) // 2, near(a, b, c))[kind]) & 255 for v, a, b, c in zip(row, left, up, corner))
+            up = row
+        part = lambda t, d: struct.pack(">I", len(d)) + t + d + bytes(4)
+        image = lambda rows, size=16, kind=6: (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, kind, 0, 0, 0))
+                                               + part(b"IDAT", zlib.compress(rows)[:9]) + part(b"IDAT", zlib.compress(rows)[9:]) + part(b"IEND", b""))
+        mine = pictures.own(image(rows))
+        self.assertTrue(pictures.known(mine))
+        self.assertEqual(base64.urlsafe_b64decode(mine[4:] + "=="), px)
+        for bad in (b"", b"GIF89a", image(rows, 17), image(rows, kind=2), image(rows[:-1]), image(b"\x05" + rows[1:]), image(rows)[:60]):
+            self.assertRaises(ValueError, pictures.own, bad)
+
+    def test_the_color_shows_through(self):
+        line = pictures.own(World().drawing("abc"))
+        red, blue = (pictures.own(pictures.picture(line, c)) for c in ("#ff0000", "#0000ff"))
+        dots = lambda x: base64.urlsafe_b64decode(x[4:] + "==")
+        self.assertEqual((dots(red)[:4], dots(blue)[:4]), (b"\xff\0\0\xff", b"\0\0\xff\xff"))
+        self.assertEqual(dots(red)[12:16], dots(blue)[12:16])
 
 
 

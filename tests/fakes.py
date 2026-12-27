@@ -19,6 +19,12 @@ class World:
         self.status, self.history, self.daily = {}, [], ""
 
 
+    def drawing(self, i):
+        """A picture in Yoto's library: a see-through one with a line in it, different for each ID."""
+        import pictures
+        return pictures.png([[bytes([*i.encode()[-3:], 255]) if x == 3 else bytes(4) for x in range(16)] for _ in range(16)])
+
+
 W = World()
 
 
@@ -102,6 +108,15 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/ping":
             W.pings += 1
             return self.out(200)
+        if p == "/media/displayIcons/user/yoto":
+            assert self.headers["Authorization"] == "Bearer a"
+            W.hits["library"] = W.hits.get("library", 0) + 1
+            return self.js({"displayIcons": [{"mediaId": i, "title": t, "publicTags": tags, "url": url or f"{BASE}/icons/{i}"} for i, t, tags, url in (
+                ("cat-1", "Caterpillar, insect", ["px"], ""), ("cat-2", None, ["animal", "cat"], ""), ("cat-2", "Kitten_test", ["cat"], ""),
+                ("dog", "Dog, animal", ["animal", "dog"], ""), ("odd", "Odd", [], ""), ("file", "Cat file", [], "file:///etc/hosts"))]})
+        if p.startswith("/icons/"):
+            W.hits[p] = W.hits.get(p, 0) + 1
+            return self.out(200, b"<svg>") if p.endswith("odd") else self.out(200, W.drawing(p[7:]))
         if p.endswith("/artwork"):  # needs no token
             return self.out(200, W.cover) if W.cover else self.js({}, 404)
         if p.startswith("/api/v1/"):
@@ -189,7 +204,7 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         m.DATA = tmp.name
-        m.NOW.clear(); m.LOG.clear(); m.SIGNING_IN.clear(); m.cancel.clear(); m.TROUBLE["problem"] = ""
+        m.NOW.clear(); m.LOG.clear(); m.SIGNING_IN.clear(); m.cancel.clear(); m.TROUBLE["problem"] = ""; m.LIBRARY.update(t=0, icons={}, dots={})
         self.conf(minuspod_url=BASE, tracks=8)
         m.BESIDE.clear()
         self.beside = m.beside

@@ -11,7 +11,7 @@ You manage it in the browser (web.py). Python standard library only.
   mixtape.py check            show what is on each card and test the connections
   mixtape.py reset-password   remove the web page's password
 """
-import base64, collections, contextlib, datetime as dt, email.utils, fcntl, hashlib, http.client, json, os, random, re
+import base64, collections, concurrent.futures, contextlib, datetime as dt, email.utils, fcntl, hashlib, http.client, json, os, random, re
 import secrets, signal, statistics, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
@@ -32,6 +32,7 @@ MAX_BYTES = 100_000_000
 GAP, USUAL = 10 * 60, 25 * 60                # less room than this counts as full; a guess when a length is unknown
 MAX_FEED = 40_000_000
 MAX_COVER = 20_000_000
+LIBRARY = {"t": 0, "icons": {}, "dots": {}}           # Yoto's own pictures
 FORGIVE = 14 * 86400                          # a failed episode gets another chance after this
 REPLAN = 6 * 3600                             # how often to look for new releases to put in "Next up"
 MISSES = 6                                    # planned episodes that may fail before the rest wait for their turn
@@ -386,6 +387,51 @@ def cover(show):
         data = r.read(MAX_COVER)
     kinds = ((b"\x89PNG\r\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF8", "gif"), (b"RIFF", "webp"))
     return data, next(("image/" + kind for start, kind in kinds if data.startswith(start)), None)
+
+
+def library():
+    """Yoto's own pictures, which every account may use, by their ID: where each is, and words for it. Kept for a day."""
+    if time.time() - LIBRARY["t"] > 86400:
+        found = {}
+        for x in api("GET", "/media/displayIcons/user/yoto", tries=2, timeout=20).get("displayIcons") or []:
+            if re.match(r"https?://", x.get("url") or ""):  # urllib would open file: links too
+                said = re.findall(r"[^\W_]+", " ".join([x.get("title") or "", *(x.get("publicTags") or [])]).lower())
+                have = found.setdefault(x["mediaId"], {"url": x["url"], "words": []})  # some are listed twice
+                have["words"] = list(dict.fromkeys(have["words"] + said))
+        LIBRARY.update(t=time.time(), icons=found)
+    return LIBRARY["icons"]
+
+
+def library_find(q, most=40):
+    """The IDs of those that have every word, whole or its start, and whole words first."""
+    asked, hits = [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"[^\W_]+", q.lower())], []
+    for i, x in library().items():
+        if asked and all(any(w.startswith(a) for w in x["words"]) for a in asked):
+            hits.append((sum(a not in x["words"] and a + "s" not in x["words"] for a in asked), i))
+    return [i for _, i in sorted(hits, key=lambda h: h[0])[:most]]
+
+
+def library_near(name):
+    """The IDs of those whose title starts with a word of this name."""
+    said = {w for w in pictures.spoken(name) if len(w) > 2} - {"the", "with", "little", "yoto"}
+    return [i for i, x in library().items() if x["words"] and x["words"][0] in said]
+
+
+def library_dots(ids):
+    """These pictures as a show keeps them, by ID. One that can't be had or read is left out."""
+    kept, all_of = LIBRARY["dots"], library()  # an ID stands for the picture's looks, so one is fetched only once
+
+    def get(i):
+        try:
+            if i not in kept:
+                with plain.open(urllib.request.Request(all_of[i]["url"], headers={"User-Agent": UA}), timeout=15) as r:
+                    kept[i] = pictures.own(r.read(100_000))
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            log(f"  Yoto's picture {i[:8]} left out: {type(e).__name__}")
+    ids = [i for i in dict.fromkeys(ids) if i in all_of]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        list(pool.map(get, ids))
+    return {i: kept[i] for i in ids if i in kept}
 
 
 def local(url):

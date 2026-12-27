@@ -108,7 +108,7 @@ form { display: grid; gap: 1rem; }
 form.sheet { gap: 0; }
 ::placeholder { color: var(--soft); opacity: 1; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; align-items: start; }
-.find { grid-template-columns: 1fr auto; align-items: end; gap: .5rem; }
+.find { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: .5rem; }
 .steps { margin: 0; padding-left: 1.5rem; }
 .steps li { padding: .5rem 0 .5rem .35rem; }
 .steps li::marker { font-weight: 650; }
@@ -123,6 +123,7 @@ form.sheet { gap: 0; }
 .open > * + * { margin-top: 1.25rem; }
 .open form .icon { width: 64px; height: 64px; }
 summary { cursor: pointer; font-weight: 550; }
+summary + .swatches { margin-top: .6rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; max-height: 22rem; overflow: auto; margin: .75rem 0 0; }
 code { overflow-wrap: anywhere; }
 

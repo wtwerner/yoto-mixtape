@@ -418,45 +418,60 @@ function episodesOf(c, x) {
 }
 
 // An image as the player will show it: its middle square, 16 by 16. Halved step by step, so no part is skipped.
-function shrink(image, color) {
+function shrink(image) {
   let size = Math.min(image.width, image.height), left = (image.width - size) / 2, top = (image.height - size) / 2, from = image, g;
   do {
     const to = Math.max(16, Math.ceil(size / 2)), canvas = h("canvas", { width: to, height: to });
     g = canvas.getContext("2d");
-    g.fillStyle = color;  // shows where the image is see-through
-    g.fillRect(0, 0, to, to);
     g.imageSmoothingQuality = "high";
     g.drawImage(from, left, top, size, size, 0, 0, to, to);
     [from, size, left, top] = [canvas, to, 0, 0];
   } while (size > 16);
-  const dots = [...g.getImageData(0, 0, 16, 16).data].filter((_, n) => n % 4 < 3);
-  return "own:" + btoa(String.fromCharCode(...dots)).replaceAll("+", "-").replaceAll("/", "_");
+  return "own:" + btoa(String.fromCharCode(...g.getImageData(0, 0, 16, 16).data)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
 function editor(c, x) {
   const mine = x.icon.startsWith("own:"), names = ui.state.pictures;
-  let image = null;  // the one just chosen, to draw again on another color
   const drawn = (name, color) => `url("${icon({ icon: name, color }).src}")`;
-  const choice = (v, label) => h("input", { type: "radio", name: "icon", value: v, checked: v === x.icon, "aria-label": label, title: label,
-    style: { "background-image": drawn(v, x.color) } });
-  const own = choice(mine ? x.icon : "", "Your image"), ownLabel = h("label", { hidden: !mine }, own);
+  const choice = (v, label, checked, color = x.color) => h("input", { type: "radio", name: "icon", value: v, checked, "aria-label": label, title: label,
+    style: { "background-image": drawn(v, color) } });
+  const own = choice(mine ? x.icon : "", "Chosen", mine), ownLabel = h("label", { hidden: !mine }, own);
   const preview = icon(x, { class: "icon", width: 64, height: 64 });
   const redraw = (f) => {
-    if (image) own.value = shrink(image, f.color.value);
     preview.src = icon({ icon: f.icon.value, color: f.color.value }).src;
-    for (const r of f.icon) r.style.setProperty("background-image", drawn(r.value, f.color.value));
+    for (const r of f.icon) if (r.value) r.style.setProperty("background-image", drawn(r.value, f.color.value));
   };
+  const keep = (v) => { own.value = v; own.checked = true; ownLabel.hidden = false; };
   const use = async (button, get) => {
-    const f = button.form;
     button.disabled = true;
     try {
-      image = await createImageBitmap(await get());
-      ownLabel.hidden = false;
-      own.checked = true;
-      redraw(f);
+      keep(shrink(await createImageBitmap(await get())));
+      redraw(button.form);
     } catch { toast("That image can't be used", true); }
     button.disabled = false;
   };
+  const found = h("div", { class: "swatches", role: "group", "aria-label": "Yoto's pictures", hidden: true });
+  const nothing = h("p", { hidden: true }, "Nothing found. Try another word.");
+  const plain = h("details", { open: names.includes(x.icon) }, h("summary", {}, "Plain pictures"),
+    h("div", { class: "swatches" }, (names.includes(x.icon) || mine ? names : [x.icon, ...names]).map((v) => h("label", {}, choice(v, v, v === x.icon)))));
+  const wanted = h("input", { type: "search", maxlength: 100, autocomplete: "off", "data-k": "picture", placeholder: "Dragon, train, pizza…",
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } } });  // not "Save show"
+  const look = h("button", { type: "button", onclick: () => find() }, "Search");
+  async function find(first) {
+    look.disabled = true;
+    try {
+      const { results } = await call("picture_search", { q: wanted.value, name: x.name }), chosen = found.querySelector(":checked");
+      if (chosen) { keep(chosen.value); redraw(look.form); }
+      found.replaceChildren(...results.map((r) => h("label", {}, choice(r.icon, r.words, false, look.form.color.value))));
+      found.hidden = !results.length;
+      nothing.hidden = first || !!results.length;
+    } catch (err) {
+      if (first) plain.open = true;
+      else toast(err.message, true);
+    }
+    look.disabled = false;
+  }
+  find(true);
   const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true,
     onchange: () => file.files[0] && use(file, () => file.files[0]) });
   const colors = ui.state.colors.includes(x.color) ? ui.state.colors : [x.color, ...ui.state.colors];
@@ -484,15 +499,14 @@ function editor(c, x) {
     h("div", { class: "pair" },
       h("label", {}, "Name", h("input", { name: "name", value: x.name, required: true, maxlength: 100, "data-k": "name" })),
       h("label", {}, "New RSS link", h("input", { name: "rss", inputmode: "url", autocomplete: "off", maxlength: 2000, placeholder: `Now from ${x.site}` }))),
-    h("fieldset", { class: "swatches" }, h("legend", {}, "Picture"), ownLabel,
-      (names.includes(x.icon) || mine ? names : [x.icon, ...names]).map((v) => h("label", {}, choice(v, v)))),
-    h("div", { class: "actions" }, preview,
+    h("div", { class: "actions swatches", role: "group", "aria-label": "Picture" }, preview, ownLabel,
       h("button", { type: "button", onclick: (e) => use(e.currentTarget, async () => {
         const r = await fetch("/cover?show=" + encodeURIComponent(x.id));
         if (!r.ok) throw new Error("no cover");
         return r.blob();
       }) }, "Use the cover"),
       h("button", { type: "button", onclick: () => file.click() }, "Choose an image"), file),
+    h("div", { class: "find" }, h("label", {}, "Picture", wanted), look), nothing, found, plain,
     h("fieldset", { class: "swatches" }, h("legend", {}, "Color"), colors.map((v) =>
       h("label", {}, h("input", { type: "radio", name: "color", value: v, checked: v === x.color, "aria-label": v, style: { "--c": v } })))),
     h("div", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Save show"),

@@ -2,7 +2,7 @@
 
 `#` is white, `o` a dark shade of the show's color, `.` the color itself. Up to 14x14, centered. The words after
 the name are what a new show's own name is searched for, top to bottom, so the more telling ones come first.
-A show can have a letter instead, or a picture of its own: `own:` and 16x16 RGB pixels in base64, made by the page.
+A show can have a letter instead, or a picture of its own: `own:` and 16x16 RGBA pixels in base64, made by the page or `own()`.
 """
 import base64, re, struct, zlib
 
@@ -619,6 +619,48 @@ for block in ART.strip().split("\n\n"):
     name, *words = head.split()
     PICTURES[name], WORDS[name] = rows, set(words)
 
+# The best of Yoto's own for the same subjects, by its ID there. It has none for the others, or a poor one.
+YOTO = dict(line.split() for line in """\
+flask 8Lp7lzhrxYOoOgwXV6HV3y7A6ufPvx789IZPff7EEqA
+rocket _txyVO7efmOQw-mMbWuO0IQnKnLZV_XN7OS1s_4MdC4
+ship gxr8HxFEK0bvpI15oV_ySCyv8TvUJRDnDQVPIf5Qojc
+dino Dsd3p90qIgGz_wQtf92vKep1ZlDU-_t_9_ZzwYD0lkE
+moon GAvCuUCyEJhyYiZ6fJFfIBHkyblyHBvTlhsz4UantDM
+fire uE3qAf16H1tYVYgbu2kgOTldcLLfFarPLlZsZ9I9wOo
+note _WWpLHoOj6iqeREcGkJnGlsis2QSF6znM0UPFdXTjf8
+robot zSSkg9JHZwR7FyUnNBFieSk1zhybbzTPJAR3Am8RHVU
+magnifier 96vj6NNbs25YDHJ38Wr93fpQd8QO1oWUWpeBBiOYh4k
+castle BqUWAfKjymu3yzksZkUki8jo4D7Nz-kb37pyDxh1Sh8
+crown 0Itru93LwOy2xTEDs0eEm__pWZWAUgdbOhifIWQsKSw
+octopus ynMsNqGg8Hp7iyQGz7UkzvfCg8g9melNfCgbyILW2M0
+fish 02qfqNBrky2vF65NYnQphJvzR8GkFrLqCqkYL_8Ejag
+bee kolx6zUneBrQ6-FFY9u2ceXAFvYzb2Vzk5arWCeAfg0
+butterfly lqbDQVltvARrPEuEZHqzX_HyHwp6zwgn6kI9HJ-6JW0
+snail 6OwRa9nWRdQ44ZIC16FQ2WIovScTAvuyL1xuhxJ8d0I
+owl 6n585_H2EwO4xZOxNGqjASB6yFxaEyQGbDWvTd5n1ZM
+cat WEc-l35N7Jo5WAJhHvb1E0kSNAD2Vvz5FvvZAnuURFo
+paw ofY8wO3KyMxEZ_7d0WVkqFQb6gWFmaiZ8oPwnTUHHS4
+leaf BWxITAgCaaJ7Iidau0P8cr0znqZTANriShU_ZfDwCmQ
+globe LFGuO-YB89xPlqIoQqs06t2JlhhBPAqq05oEhlGPuY8
+planet PJlVCnEJRm2GyDl5p5RVP4DibIFoajBHmiYuLrgaT84
+train 97XI9ISlxROKnPtE21khTHl1YrXY4x5hqDCQ34F81Vo
+bike FjV3m42wYtF1MpeE2-5Ee_RnKT7cVq1yjhA8AacOAO4
+tooth I1qmyTd1p6jDMw1u3XtuIrAGv7G0vOaQxYCCzUFeSkk
+apple PbV9JwD5FEcYPR-Vc3iQzhS6IzAqSuONNeBwJOLwKOM
+brush Fcg9fEJJVJmmXPfyKxsRIL0MQ5uRzsbI9oJ2yuzNZ0s
+drum lA8ooFcsr-ngx-lmrQxqmFe4fXhOXTJ0tP4vyk7vuQY
+key Rrj9ZSZonatOL5Li8qrWo97qPIVTziQz5FqnQ8nEz6M
+gift aYZuAy1tBXz1jvgLLKu9lmDKizv3Pu8WSdwxsGa1JXw
+cloud Vu4lpBBXYpOxVynT9YHakTTnLbKMywGPpO8-4Me1cGE
+dice g19hi-1oiNldAcU1nI-atvOm6RxLTfNDRTSdcIA57XE
+ball 0Okwjjy22fAbLtmGls6144g_YunzEAvXCUg4ozzn32Q
+smiley CfeVWoQtDUMnxmlOJ8_0TfqlkFsjDtGZZrsVb5A08RI
+book oCMXp05T6goR11wDmp2jr4KCEi8_i1KBfISZgKWyU48
+sun W-2RUBud_e1PlHw03Mj73sqyLKibjZjNfyiQ1GWtvx4
+heart S-XNYlHoR712LU0EITXlSTe9MPrWPcaYpnEY7TiJF0w
+mic JWynyloR5QeGMdlyEJzIMypkmaLY_1D8zffkfxB639Y
+star aG-BgnJ1Rc38ax9ikcc-XW3d2j-U2DHQGm3FpnCbzzs""".split("\n"))
+
 LETTERS = """\
 ? 01110 10001 00001 00110 00100 00000 00100
 ! 00100 00100 00100 00100 00100 00000 00100
@@ -690,6 +732,32 @@ def png(px, zoom=1):
             + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
 
 
+def own(data):
+    """A 16x16 PNG with see-through parts, the kind Yoto has, as a show keeps it. ValueError for any other."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[16:29] != struct.pack(">IIBBBBB", 16, 16, 8, 6, 0, 0, 0):
+        raise ValueError("not a 16x16 PNG")
+    at, packed = 8, b""
+    while at + 8 <= len(data):
+        size = int.from_bytes(data[at:at + 4], "big")
+        if data[at + 4:at + 8] == b"IDAT":
+            packed += data[at + 8:at + 8 + size]
+        at += 12 + size
+    try:
+        raw = zlib.decompressobj().decompress(packed, 16 * 65)
+    except zlib.error:
+        raise ValueError("a damaged PNG") from None
+    if len(raw) != 16 * 65 or max(raw[::65]) > 4:
+        raise ValueError("a damaged PNG")
+    px, up = b"", bytes(64)
+    for y in range(0, 16 * 65, 65):  # each row says how it was guessed from the pixels to its left and above
+        row = bytearray(raw[y + 1:y + 65])
+        for i in range(64):
+            a, b, c = row[i - 4] if i > 3 else 0, up[i], up[i - 4] if i > 3 else 0
+            row[i] = (row[i] + (0, a, b, (a + b) // 2, min((a, b, c), key=lambda v: abs(a + b - c - v)))[raw[y]]) & 255
+        px, up = px + row, row
+    return "own:" + base64.urlsafe_b64encode(px).decode().rstrip("=")
+
+
 def stamp(px, rows, inks):
     top, left = (len(px) - len(rows)) // 2, (len(px) - len(rows[0])) // 2
     for y, row in enumerate(rows):
@@ -700,14 +768,19 @@ def stamp(px, rows, inks):
 
 
 def known(name):
-    return name in PICTURES or name in LETTERS or bool(re.fullmatch(r"own:[A-Za-z0-9_-]{1024}", name))
+    return name in PICTURES or name in LETTERS or bool(re.fullmatch(r"own:([A-Za-z0-9_-]{1024}|[A-Za-z0-9_-]{1366})", name))
 
 
 def picture(name, color):
     """A show's 16x16 picture. Its shape and its color both tell it apart."""
     if name.startswith("own:") and known(name):
-        raw = base64.urlsafe_b64decode(name[4:])
-        dots = [raw[i:i + 3] + b"\xff" for i in range(0, 768, 3)]
+        raw = base64.urlsafe_b64decode(name[4:] + "=" * (-len(name) % 4))
+        if len(raw) == 768:  # from before see-through parts were kept
+            dots = [raw[i:i + 3] + b"\xff" for i in range(0, 768, 3)]
+        else:
+            under = rgba(color)
+            dots = [bytes((v * raw[i + 3] + w * (255 - raw[i + 3])) // 255 for v, w in zip(raw[i:i + 3], under)) + b"\xff"
+                    for i in range(0, 1024, 4)]
         return png([dots[y:y + 16] for y in range(0, 256, 16)])
     ground = rgba(color)
     shade = bytes(int(v * .35) for v in ground[:3]) + b"\xff"
@@ -721,9 +794,19 @@ def logo(ground=None):
     return png(stamp([[rgba(ground) if ground else bytes(4)] * size for _ in range(size)], CASSETTE, inks), 256 // size)
 
 
-def suggest(name, taken):
-    """A picture for a new show: one that fits its name, otherwise a neutral one from the end of the list."""
-    said = set("".join(c if c.isalnum() else " " for c in name.lower()).split())
-    said |= {w[:-1] for w in said if w.endswith("s")}
-    free = [x for x in PICTURES if x not in taken] or list(PICTURES)
-    return next((x for x in free if WORDS[x] & said), free[-1])
+def spoken(name):
+    """The words of a name, without the s of a plural."""
+    said = "".join(c if c.isalnum() else " " for c in name.lower()).split()
+    return [*said, *(w[:-1] for w in said if len(w) > 3 and w.endswith("s"))]
+
+
+def fits(name):
+    return [x for x in PICTURES if WORDS[x] & set(spoken(name))]
+
+
+def suggest(name, taken, yoto={}, near=()):
+    """A picture for a new show that is not on the card yet: one that fits its name, otherwise a neutral one from the
+    end of the list. `yoto` has Yoto's own by ID, used where there is a good one, and `near` more that fit the name."""
+    pick = lambda names: [yoto.get(YOTO.get(x), x) for x in names if x not in taken]
+    free = [x for x in [*pick(fits(name)), *near, *pick(reversed(PICTURES))] if x not in taken]
+    return free[0] if free else list(PICTURES)[-1]
