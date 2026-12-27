@@ -48,7 +48,7 @@ Set `BIND=0.0.0.0` in `.env` to open the pages to your network, and `MINUSPOD_BA
 
 Mixtape only answers to IP addresses and local names (`tower`, `tower.local`, `*.ts.net` and the like). For any other name, such as one from a reverse proxy, add it to `ALLOWED_HOSTS`.
 
-For a dashboard such as Homepage, `/api/summary` gives the number of episodes and hours on the cards, the next change and the status. It needs no password, and holds no names.
+For a dashboard such as Homepage, `/api/summary` gives the number of episodes and hours on the cards, the day of the next swap and the status (Up to date, Removing ads, Sending, Retrying, Needs you or Signed out). It needs no password, and holds no names.
 
 ### Without Docker
 

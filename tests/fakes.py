@@ -204,7 +204,7 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         m.DATA = tmp.name
-        m.NOW.clear(); m.LOG.clear(); m.SIGNING_IN.clear(); m.cancel.clear(); m.TROUBLE["problem"] = ""; m.LIBRARY.update(t=0, icons={}, dots={})
+        m.NOW.clear(); m.LOG.clear(); m.SIGNING_IN.clear(); m.cancel.clear(); m.TROUBLE.update(problem="", you=False); m.LIBRARY.update(t=0, icons={}, dots={})
         self.conf(minuspod_url=BASE, tracks=8)
         m.BESIDE.clear()
         self.beside = m.beside

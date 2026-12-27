@@ -397,7 +397,14 @@ class Settings(Web):
         m.NOW["stage"] = "cleaning"
         self.assertEqual(look()["status"], "Removing ads")
         m.TROUBLE["problem"] = "x"
-        self.assertEqual((look()["status"], set(look())), ("Problem", {"episodes", "hours", "next", "status"}))  # no names
+        self.assertEqual((look()["status"], set(look())), ("Retrying", {"episodes", "hours", "next", "status"}))  # no names
+        m.TROUBLE["you"] = True
+        self.assertEqual(look()["status"], "Needs you")
+        with m.editing("secrets") as k: k["tokens"] = {}
+        self.assertEqual(look()["status"], "Signed out")
+        self.assertRegex(look()["next"], r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \d{1,2}$")
+        with m.editing("config") as conf: conf["playlists"][0]["day"] = "never"
+        self.assertEqual(look()["next"], "By hand")
 
     def test_odd_requests(self):
         for path in ("/../mixtape.py", "/app.js/../../mixtape.py", "/data/secrets.json", "/nope"):

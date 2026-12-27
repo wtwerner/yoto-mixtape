@@ -73,7 +73,7 @@ class Stop(Exception):
 # What the web page shows about the work in progress. Memory only: a restart starts afresh.
 NOW = {}                                 # the episode being worked on
 BESIDE = {}                              # the one MinusPod works on while that one is sent to Yoto
-TROUBLE = {"problem": "", "retry": 0}
+TROUBLE = {"problem": "", "retry": 0, "you": False}  # you: it takes a person, trying again won't help
 LOG = collections.deque(maxlen=200)
 cancel = threading.Event()
 
@@ -1263,12 +1263,12 @@ def forever():
             if told != str(e):  # once per problem, not every few hours
                 notify(f"⚠️ Yoto Mixtape needs you: {e}")
             told, pause = str(e), 6 * 3600 if str(e).startswith("No episode") else 900
-            TROUBLE["problem"] = str(e)
+            TROUBLE.update(problem=str(e), you=True)
         except Exception as e:  # keep going; the next pass tries again
             log(f"error: {type(e).__name__}: {e} {getattr(e, 'detail', '')}")
             errors += 1
             pause = min(900 * errors, 6 * 3600)
-            TROUBLE["problem"] = f"The last try failed ({type(e).__name__}: {e}). It will try again by itself."
+            TROUBLE.update(problem=f"The last try failed ({type(e).__name__}: {e}). It will try again by itself.", you=False)
             if errors == 4:
                 notify(f"⚠️ Yoto Mixtape keeps failing: {type(e).__name__}: {e}. Its log has the details.")
         TROUBLE["retry"] = time.time() + pause

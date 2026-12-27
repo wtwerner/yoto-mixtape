@@ -149,9 +149,10 @@ def summary():
     seconds = sum(p["library"][i]["duration"] for _, p in on for i in p["card"])
     stage = m.NOW.get("stage")
     return {"episodes": sum(len(p["card"]) for _, p in on), "hours": round(seconds / 3600, 1),
-            "next": f"{day:%b} {day.day}" if day else "Not set",
-            "status": "Problem" if m.TROUBLE["problem"] or not (k["minuspod_token"] and k["tokens"].get("refresh_token"))
-            else "Removing ads" if stage == "cleaning" else "Sending" if stage else "Up to date"}
+            "next": f"{day:%a %b} {day.day}" if day else "By hand" if any(p["started"] for _, p in on) else "Not set",
+            "status": "Signed out" if not k["tokens"].get("refresh_token")
+            else "Needs you" if not k["minuspod_token"] or m.TROUBLE["problem"] and m.TROUBLE["you"]
+            else "Retrying" if m.TROUBLE["problem"] else "Removing ads" if stage == "cleaning" else "Sending" if stage else "Up to date"}
 
 
 # ------------------------------------------------------------------- cards
